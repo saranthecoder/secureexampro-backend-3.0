@@ -113,4 +113,35 @@ describe("Phase 6 — AI Evaluation Engine Unit Verification", () => {
     assert.ok(!sanitized.matchedConcepts.includes("Invented Concept"));
     assert.ok(!sanitized.missingConcepts.includes("Another Invented Concept"));
   });
+
+  it("evaluates Self Introduction and JDK/JRE/JVM Basic Java answers fairly toward 100-mark papers", () => {
+    const { QUESTIONS_10 } = require("../src/migrations/seedJava100Interview");
+    assert.equal(QUESTIONS_10.length, 10);
+    assert.equal(
+      QUESTIONS_10.reduce((sum, q) => sum + Number(q.maxMarks || 0), 0),
+      100
+    );
+
+    const introQ = QUESTIONS_10[0];
+    const introEval = computeSemanticRubricEvaluation({
+      question: introQ,
+      rubric: introQ.rubric,
+      maxMarks: introQ.maxMarks,
+      transcript:
+        "Hello, my name is Arun. I am a computer science graduate skilled in core Java and SQL. I built a library management project in Java and my career goal is to work as a Java backend engineer.",
+    });
+    assert.ok(introEval.awardedMarks >= 7.5, `Expected strong Self-Intro score, got ${introEval.awardedMarks}`);
+    assert.equal(introEval.incorrectStatements.length, 0);
+
+    const jdkQ = QUESTIONS_10[1];
+    const jdkEval = computeSemanticRubricEvaluation({
+      question: jdkQ,
+      rubric: jdkQ.rubric,
+      maxMarks: jdkQ.maxMarks,
+      transcript:
+        "JVM executes Java bytecode to make Java platform independent. JRE contains the JVM along with runtime libraries, while JDK contains the JRE plus javac compiler and developer tools.",
+    });
+    assert.ok(jdkEval.awardedMarks >= 7.5, `Expected strong JDK/JRE/JVM score, got ${jdkEval.awardedMarks}`);
+    assert.equal(jdkEval.missingConcepts.length, 0);
+  });
 });

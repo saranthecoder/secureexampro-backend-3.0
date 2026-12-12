@@ -29,9 +29,40 @@ function decodeBase64(val) {
   }
 }
 
+function prepareJudge0JavaSource(sourceCode) {
+  const code = String(sourceCode || "");
+  if (/\bpublic\s+class\s+Main\b/.test(code) || /\bclass\s+Main\b/.test(code)) {
+    return code;
+  }
+  const pubMatch = code.match(/\bpublic\s+(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
+  if (pubMatch && pubMatch[1] !== "Main") {
+    const entryClass = pubMatch[1];
+    const demoted = code.replace(
+      /\bpublic\s+((?:final\s+)?class\s+[A-Za-z_][A-Za-z0-9_]*\b)/,
+      "$1"
+    );
+    return `${demoted}\n\npublic class Main {\n    public static void main(String[] args) throws Exception {\n        ${entryClass}.main(args);\n    }\n}\n`;
+  }
+  return code;
+}
+
 class Judge0Client {
   isConfigured() {
     return !!(process.env.JUDGE0_BASE_URL && process.env.JUDGE0_BASE_URL.trim());
+  }
+
+  getFallbackBaseUrl() {
+    const raw = process.env.JUDGE0_FALLBACK_URL;
+    if (raw === undefined) return "https://ce.judge0.com";
+    const trimmed = String(raw).trim();
+    if (!trimmed || trimmed.toLowerCase() === "disabled" || trimmed.toLowerCase() === "false") {
+      return "";
+    }
+    return trimmed.replace(/\/$/, "");
+  }
+
+  isFallbackAvailable() {
+    return Boolean(this.isConfigured() || this.getFallbackBaseUrl());
   }
 
   getHeaders() {
@@ -50,10 +81,13 @@ class Judge0Client {
   }
 
   async execute({ language = "java", sourceCode, stdin = "", timeLimitMs = 2000, memoryLimitMb = 256 }) {
-    const baseUrl = (process.env.JUDGE0_BASE_URL || "").trim().replace(/\/$/, "");
+    const baseUrl =
+      (process.env.JUDGE0_BASE_URL || "").trim().replace(/\/$/, "") || this.getFallbackBaseUrl();
     if (!baseUrl) {
       throw new AppError("Judge0 service URL is not configured.", 500);
     }
+
+    const preparedSource = language === "java" ? prepareJudge0JavaSource(sourceCode) : sourceCode;
 
     const languageId = JUDGE0_LANGUAGE_IDS[language];
     if (!languageId) {
@@ -65,18 +99,45 @@ class Judge0Client {
 
     const payload = {
       language_id: languageId,
-      source_code: Buffer.from(sourceCode, "utf8").toString("base64"),
+      source_code: Buffer.from(preparedSource, "utf8").toString("base64"),
       stdin: Buffer.from(stdin || "", "utf8").toString("base64"),
       cpu_time_limit: cpuLimitSec,
       wall_time_limit: Math.min(20, cpuLimitSec + 3),
       memory_limit: memoryLimitKb,
     };
 
-    const submitResp = await fetch(`${baseUrl}/submissions?base64_encoded=true&wait=true`, {
-      method: "POST",
-      headers: this.getHeaders(),
-      body: JSON.stringify(payload),
-    });
+    const retryableStatuses = new Set([429, 502, 503, 504]);
+    let submitResp = null;
+    let lastNetworkErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        submitResp = await fetch(`${baseUrl}/submissions?base64_encoded=true&wait=true`, {
+          method: "POST",
+          headers: this.getHeaders(),
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!retryableStatuses.has(submitResp.status) || attempt === 3) {
+          break;
+        }
+        const retryAfterSec = Number(submitResp.headers.get("retry-after"));
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(4000, retryAfterSec * 1000)
+            : 500 * attempt;
+        await new Promise((r) => setTimeout(r, delayMs));
+      } catch (err) {
+        lastNetworkErr = err;
+        if (attempt === 3) {
+          throw new AppError(`Judge0 connection failed: ${err.message}`, 502);
+        }
+        await new Promise((r) => setTimeout(r, 500 * attempt));
+      }
+    }
+
+    if (!submitResp) {
+      throw new AppError(`Judge0 connection failed: ${lastNetworkErr?.message || "Unknown error"}`, 502);
+    }
 
     if (!submitResp.ok) {
       const errText = await submitResp.text().catch(() => "");
@@ -87,11 +148,12 @@ class Judge0Client {
 
     // Poll briefly if Judge0 returned a token without wait completion (status 1=In Queue, 2=Processing)
     if (result.token && result.status && result.status.id <= 2) {
-      const maxPolls = 15;
+      const maxPolls = 20;
       for (let i = 0; i < maxPolls; i++) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 450));
         const pollResp = await fetch(`${baseUrl}/submissions/${result.token}?base64_encoded=true`, {
           headers: this.getHeaders(),
+          signal: AbortSignal.timeout(8000),
         });
         if (!pollResp.ok) break;
         result = await pollResp.json();

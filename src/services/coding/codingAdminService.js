@@ -371,8 +371,26 @@ class CodingAdminService {
     if (!attempt) throw new AppError("Attempt not found.", 404);
     await this.assertExamAccess(attempt.examId, authUser);
 
-    if (!["force_submit", "terminate", "clear_flag", "unlock_submit", "lock_submit"].includes(action)) {
-      throw new AppError("action must be force_submit, terminate, clear_flag, unlock_submit, or lock_submit.", 400);
+    if (
+      !["force_submit", "terminate", "clear_flag", "unlock_submit", "lock_submit", "allow_reattempt"].includes(
+        action
+      )
+    ) {
+      throw new AppError(
+        "action must be force_submit, terminate, clear_flag, unlock_submit, lock_submit, or allow_reattempt.",
+        400
+      );
+    }
+
+    if (action === "allow_reattempt") {
+      const deletedCount = await codingAttemptRepo.deleteAttemptsByIds(attempt.examId, [attempt._id]);
+      return {
+        _id: attempt._id,
+        examId: attempt.examId,
+        candidateEmail: attempt.candidateEmail,
+        reattemptGranted: true,
+        deletedCount,
+      };
     }
 
     if (action === "unlock_submit") {
@@ -447,6 +465,30 @@ class CodingAdminService {
       modifiedCount,
       requestedCount: uniqueIds.length,
       submitUnlocked: unlocked,
+    };
+  }
+
+  async bulkAllowReattempt({ attemptIds = [] }, authUser) {
+    if (!Array.isArray(attemptIds) || attemptIds.length === 0) {
+      throw new AppError("Select at least one student attempt to allow reattempt.", 400);
+    }
+    attemptIds.forEach((id) => assertObjectId(id, "attemptId"));
+    const uniqueIds = [...new Set(attemptIds.map((id) => String(id)))];
+
+    const attempts = await codingAttemptRepo.findAttemptsByIds(uniqueIds);
+    if (attempts.length === 0) {
+      return { deletedCount: 0, requestedCount: uniqueIds.length };
+    }
+
+    const uniqueExamIds = [...new Set(attempts.map((a) => String(a.examId)))];
+    for (const eId of uniqueExamIds) {
+      await this.assertExamAccess(eId, authUser);
+    }
+
+    const deletedCount = await codingAttemptRepo.deleteAttemptCascade(attempts.map((a) => a._id));
+    return {
+      deletedCount,
+      requestedCount: uniqueIds.length,
     };
   }
 

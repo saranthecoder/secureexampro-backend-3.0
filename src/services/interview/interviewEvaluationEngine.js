@@ -40,12 +40,25 @@ const EQUIVALENCE_CLUSTERS = [
   ["count", "number", "numbers", "quantity", "many"],
   ["order", "sequence", "arrangement", "position"],
   ["define", "defining", "declare", "declaring", "create", "creating", "write", "writing"],
+  ["jdk", "development", "kit", "compiler", "javac", "tools", "debugger"],
+  ["jre", "runtime", "environment", "libraries", "library", "classloader"],
+  ["jvm", "virtual", "machine", "bytecode", "execute", "executes", "execution", "platform", "independent", "wora", "portable"],
+  ["primitive", "int", "double", "boolean", "char", "float", "long", "byte", "short", "stack", "value"],
+  ["nonprimitive", "reference", "wrapper", "integer", "autoboxing", "unboxing", "nullable", "heap"],
+  ["equals", "reference", "address", "memory", "content", "value", "string", "pool", "immutable", "immutability", "literal"],
+  ["static", "classlevel", "shared", "single", "copy", "belongs"],
+  ["final", "constant", "reassign", "immutable", "cannot", "prevent", "readonly"],
+  ["constructor", "initialize", "initializing", "new", "instantiate", "super", "this"],
+  ["introduce", "introduction", "name", "background", "graduate", "degree", "college", "university", "skills", "project", "built", "developed", "internship", "experience", "goal", "career", "role"],
 ];
 
-const TOKEN_TO_CLUSTER = new Map();
+const TOKEN_TO_CLUSTERS = new Map();
 EQUIVALENCE_CLUSTERS.forEach((group, idx) => {
+  const clusterId = `cluster_${idx}`;
   group.forEach((word) => {
-    TOKEN_TO_CLUSTER.set(word, `cluster_${idx}`);
+    const existing = TOKEN_TO_CLUSTERS.get(word) || [];
+    if (!existing.includes(clusterId)) existing.push(clusterId);
+    TOKEN_TO_CLUSTERS.set(word, existing);
   });
 });
 
@@ -65,8 +78,8 @@ function expandWithEquivalents(token) {
   const out = new Set();
   if (norm) out.add(norm);
   if (raw) out.add(raw);
-  if (TOKEN_TO_CLUSTER.has(norm)) out.add(TOKEN_TO_CLUSTER.get(norm));
-  if (TOKEN_TO_CLUSTER.has(raw)) out.add(TOKEN_TO_CLUSTER.get(raw));
+  (TOKEN_TO_CLUSTERS.get(norm) || []).forEach((cid) => out.add(cid));
+  (TOKEN_TO_CLUSTERS.get(raw) || []).forEach((cid) => out.add(cid));
   return Array.from(out);
 }
 
@@ -192,7 +205,7 @@ function conceptMatchesTranscript(conceptObj, answerTextLower, answerExpandedSet
     }
   }
 
-  const requiredRatio = targetGroups.length <= 2 ? 0.5 : 0.4;
+  const requiredRatio = targetGroups.length <= 2 ? 0.5 : 0.34;
   const matched = semanticHits >= Math.max(1, Math.ceil(targetGroups.length * requiredRatio));
   return { matched, usedExactPhrase: false };
 }
@@ -412,15 +425,24 @@ function computeSemanticRubricEvaluation({ question, rubric, transcript, maxMark
 
   const conceptRatio = totalConceptWeight > 0 ? matchedWeight / totalConceptWeight : 0.65;
 
-  // Semantic reference comparison using equivalence-expanded tokens
+  // Semantic reference comparison using equivalence-expanded tokens + non-spam expected keywords
   const refCoreTokens = Array.from(new Set(tokenizeMeaningful(rubric?.referenceAnswer || "", { includeEquivalents: false })));
   let refOverlap = 0;
   for (const tok of refCoreTokens) {
     const eqs = expandWithEquivalents(tok);
     if (eqs.some((eq) => answerExpandedSet.has(eq))) refOverlap += 1;
   }
-  const semanticSim =
+  const refSim =
     refCoreTokens.length > 0 ? Math.min(1, refOverlap / Math.max(1, Math.min(refCoreTokens.length, 14))) : conceptRatio;
+
+  const expectedKeywords = Array.isArray(rubric?.expectedKeywords) ? rubric.expectedKeywords : [];
+  let kwHits = 0;
+  for (const kw of expectedKeywords) {
+    const kwTokens = tokenizeMeaningful(kw, { includeEquivalents: true });
+    if (kwTokens.some((tok) => answerExpandedSet.has(tok))) kwHits += 1;
+  }
+  const kwSim = expectedKeywords.length > 0 ? Math.min(1, kwHits / Math.max(1, expectedKeywords.length)) : refSim;
+  const semanticSim = Math.min(1, Math.max(refSim, refSim * 0.78 + kwSim * 0.22));
 
   // Calculate dimensional scores (0..10)
   let conceptualUnderstandingScore = Math.min(10, Math.max(1.5, (conceptRatio * 0.65 + semanticSim * 0.35) * 10));

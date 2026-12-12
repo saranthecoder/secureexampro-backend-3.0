@@ -164,12 +164,13 @@ class CodingAttemptRepository {
     return CandidateCodingAttempt.findByIdAndUpdate(attemptId, update, { new: true }).lean();
   }
 
-  async deleteAttemptsForCandidate(examId, candidateEmail) {
-    const cleanEmail = String(candidateEmail || "").toLowerCase().trim();
-    if (!cleanEmail) return 0;
-    const attempts = await CandidateCodingAttempt.find({ examId, candidateEmail: cleanEmail }, { _id: 1 }).lean();
-    if (attempts.length === 0) return 0;
-    const attemptIds = attempts.map((a) => a._id);
+  async findAttemptsByIds(attemptIds) {
+    if (!Array.isArray(attemptIds) || attemptIds.length === 0) return [];
+    return CandidateCodingAttempt.find({ _id: { $in: attemptIds } }).lean();
+  }
+
+  async deleteAttemptCascade(attemptIds) {
+    if (!Array.isArray(attemptIds) || attemptIds.length === 0) return 0;
     const subs = await CodingSubmission.find({ attemptId: { $in: attemptIds } }, { _id: 1 }).lean();
     const subIds = subs.map((s) => s._id);
     await Promise.all([
@@ -179,6 +180,20 @@ class CodingAttemptRepository {
     ]);
     const res = await CandidateCodingAttempt.deleteMany({ _id: { $in: attemptIds } });
     return res.deletedCount || attemptIds.length;
+  }
+
+  async deleteAttemptsForCandidate(examId, candidateEmail) {
+    const cleanEmail = String(candidateEmail || "").toLowerCase().trim();
+    if (!cleanEmail) return 0;
+    const attempts = await CandidateCodingAttempt.find({ examId, candidateEmail: cleanEmail }, { _id: 1 }).lean();
+    return this.deleteAttemptCascade(attempts.map((a) => a._id));
+  }
+
+  async deleteAttemptsByIds(examId, attemptIds) {
+    const filter = { _id: { $in: attemptIds } };
+    if (examId) filter.examId = examId;
+    const attempts = await CandidateCodingAttempt.find(filter, { _id: 1 }).lean();
+    return this.deleteAttemptCascade(attempts.map((a) => a._id));
   }
 }
 

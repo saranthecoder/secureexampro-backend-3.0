@@ -16,6 +16,37 @@ const LANGUAGE_TO_CODES = {
   telugu: { iso639: "te", bcp47: "te-IN" },
 };
 
+function normalizeEnglishTranscript(rawText = "") {
+  let text = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+
+  const techRules = [
+    [/\b(?:j[\s.-]*d[\s.-]*k)\b/gi, "JDK"],
+    [/\b(?:j[\s.-]*r[\s.-]*e)\b/gi, "JRE"],
+    [/\b(?:j[\s.-]*v[\s.-]*m)\b/gi, "JVM"],
+    [/\b(?:j[\s.-]*d[\s.-]*b[\s.-]*c)\b/gi, "JDBC"],
+    [/\b(?:o[\s.-]+o[\s.-]+p)\b/gi, "OOP"],
+    [/\b(?:o[\s.-]+o[\s.-]+p[\s.-]*s)\b/gi, "OOPs"],
+    [/\b(?:a[\s.-]+p[\s.-]+i)\b/gi, "API"],
+    [/\b(?:a[\s.-]+p[\s.-]+i[\s.-]*s)\b/gi, "APIs"],
+    [/\b(?:s[\s.-]+q[\s.-]+l)\b/gi, "SQL"],
+    [/\bmy[\s-]+sequel\b/gi, "MySQL"],
+    [/\b(?:h[\s.-]+t[\s.-]+m[\s.-]+l)\b/gi, "HTML"],
+    [/\b(?:c[\s.-]+s[\s.-]+s)\b/gi, "CSS"],
+    [/\b(?:d[\s.-]+s[\s.-]+a)\b/gi, "DSA"],
+    [/\bbyte[\s-]+code\b/gi, "bytecode"],
+    [/\bjava[\s-]+script\b/gi, "JavaScript"],
+    [/\btype[\s-]+script\b/gi, "TypeScript"],
+    [/\bspring[\s-]+boot\b/gi, "Spring Boot"],
+    [/\breact[\s-]+j[\s.-]*s\b/gi, "ReactJS"],
+  ];
+
+  for (const [pattern, replacement] of techRules) {
+    text = text.replace(pattern, replacement);
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
 function resolveLanguageCodes(languageLabel = "English") {
   const key = String(languageLabel || "English").trim().toLowerCase();
   return LANGUAGE_TO_CODES[key] || { iso639: "en", bcp47: "en-IN" };
@@ -47,6 +78,10 @@ async function transcribeWithOpenAI({ buffer, mimeType, language }) {
   form.append("file", new Blob([buffer], { type: mimeType || "audio/webm" }), `answer.${ext}`);
   form.append("model", process.env.INTERVIEW_OPENAI_STT_MODEL || "whisper-1");
   form.append("language", iso639);
+  form.append(
+    "prompt",
+    "Technical software engineering interview in English covering Java, JDK, JRE, JVM, bytecode, OOP, Spring Boot, SQL, REST API, DSA, and HR questions."
+  );
   form.append("response_format", "verbose_json");
 
   const res = await fetch("https://api.openai.com/v1/audio/transcriptions", {
@@ -181,6 +216,11 @@ class SttService {
       };
     }
 
+    const languageCodes = resolveLanguageCodes(language);
+    if (languageCodes.iso639 === "en" && result?.transcript) {
+      result.transcript = normalizeEnglishTranscript(result.transcript);
+    }
+
     const storage = await persistRetainedAudioIfConfigured({
       retentionPolicy,
       sessionId,
@@ -193,7 +233,7 @@ class SttService {
       ...storage,
       audioMimeType: mimeType,
       bytesReceived: buffer.length,
-      languageCodes: resolveLanguageCodes(language),
+      languageCodes,
     };
   }
 }
@@ -202,3 +242,4 @@ module.exports = new SttService();
 module.exports.resolveLanguageCodes = resolveLanguageCodes;
 module.exports.resolveConfiguredSttProvider = resolveConfiguredSttProvider;
 module.exports.resolveRetainedAudioPath = resolveRetainedAudioPath;
+module.exports.normalizeEnglishTranscript = normalizeEnglishTranscript;

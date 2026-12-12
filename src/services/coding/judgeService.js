@@ -2,7 +2,7 @@ const AppError = require("../../utils/AppError");
 const judge0Client = require("./judge0Client");
 const isolatedJavaRunner = require("./isolatedJavaRunner");
 const { compareOutputs } = require("./outputComparator");
-const { wrapLeetCodeJavaSolution, needsLeetCodeDriver, splitPrintedAndReturned } = require("./leetcodeJavaDriver");
+const { wrapLeetCodeJavaSolution, needsLeetCodeDriver, parseMethodSignature, splitPrintedAndReturned } = require("./leetcodeJavaDriver");
 
 const MAX_CONCURRENT_EXECUTIONS = Math.max(2, Number(process.env.CODING_MAX_CONCURRENCY) || 4);
 const MAX_QUEUE_SIZE = Math.max(20, Number(process.env.CODING_MAX_QUEUE_SIZE) || 100);
@@ -40,7 +40,10 @@ class JudgeService {
     const forced = (process.env.CODING_JUDGE_PROVIDER || "").trim().toLowerCase();
     if (forced === "judge0") return "judge0";
     if (forced === "local_sandbox") return "local_sandbox";
-    return judge0Client.isConfigured() ? "judge0" : "local_sandbox";
+    if (judge0Client.isConfigured()) return "judge0";
+    if (isolatedJavaRunner.isLocalJdkAvailable()) return "local_sandbox";
+    if (judge0Client.isFallbackAvailable()) return "judge0";
+    return "local_sandbox";
   }
 
   async executeCode({ language = "java", sourceCode, stdin = "", timeLimitMs = 3000, memoryLimitMb = 256, leetcodeMeta = null }) {
@@ -53,33 +56,41 @@ class JudgeService {
       language === "java" ? wrapLeetCodeJavaSolution(sourceCode, leetcodeMeta) : sourceCode;
 
     const provider = this.getProvider();
+    const forced = (process.env.CODING_JUDGE_PROVIDER || "").trim().toLowerCase();
 
     return withConcurrencySlot(async () => {
-      const exec =
-        provider === "judge0"
-          ? await judge0Client.execute({
-              language,
-              sourceCode: effectiveSourceCode,
-              stdin,
-              timeLimitMs,
-              memoryLimitMb,
-            })
-          : (() => {
-              if (language !== "java") {
-                throw new AppError(
-                  `Local sandbox currently handles Java execution; configure JUDGE0_BASE_URL for '${language}'.`,
-                  400
-                );
-              }
-              return isolatedJavaRunner.compileAndRunJava({
-                sourceCode: effectiveSourceCode,
-                stdin,
-                timeLimitMs,
-                memoryLimitMb,
-              });
-            })();
-
-      const resolved = await exec;
+      let resolved;
+      if (provider === "judge0") {
+        resolved = await judge0Client.execute({
+          language,
+          sourceCode: effectiveSourceCode,
+          stdin,
+          timeLimitMs,
+          memoryLimitMb,
+        });
+      } else {
+        if (language !== "java") {
+          throw new AppError(
+            `Local sandbox currently handles Java execution; configure JUDGE0_BASE_URL for '${language}'.`,
+            400
+          );
+        }
+        resolved = await isolatedJavaRunner.compileAndRunJava({
+          sourceCode: effectiveSourceCode,
+          stdin,
+          timeLimitMs,
+          memoryLimitMb,
+        });
+        if (resolved?.verdict === "IE" && forced !== "local_sandbox" && judge0Client.isFallbackAvailable()) {
+          resolved = await judge0Client.execute({
+            language,
+            sourceCode: effectiveSourceCode,
+            stdin,
+            timeLimitMs,
+            memoryLimitMb,
+          });
+        }
+      }
       const split = splitPrintedAndReturned(resolved.stdout, isWrappedLeetCode);
       const displayStdout = split.printedOutput && split.returnedOutput
         ? `${split.printedOutput}\n${split.returnedOutput}`
@@ -109,10 +120,13 @@ class JudgeService {
       throw new AppError("sourceCode cannot be empty.", 400);
     }
 
+    const parsedSig = language === "java" ? parseMethodSignature(sourceCode, leetcodeMeta) : null;
+    const methodName = parsedSig?.methodName || leetcodeMeta?.methodName || "";
     const effectiveSourceCode =
       language === "java" ? wrapLeetCodeJavaSolution(sourceCode, leetcodeMeta) : sourceCode;
 
     const provider = this.getProvider();
+    const forced = (process.env.CODING_JUDGE_PROVIDER || "").trim().toLowerCase();
 
     return withConcurrencySlot(async () => {
       if (provider === "local_sandbox") {
@@ -122,13 +136,17 @@ class JudgeService {
             400
           );
         }
-        return isolatedJavaRunner.compileAndRunTestCases({
+        const localEval = await isolatedJavaRunner.compileAndRunTestCases({
           sourceCode: effectiveSourceCode,
           testCases,
           timeLimitMs: resolvedTimeLimitMs,
           memoryLimitMb,
           comparisonConfig,
+          methodName,
         });
+        if (localEval?.verdict !== "IE" || forced === "local_sandbox" || !judge0Client.isFallbackAvailable()) {
+          return localEval;
+        }
       }
 
       // Judge0 batch evaluation across test cases
@@ -176,8 +194,14 @@ class JudgeService {
           };
         }
 
-        const evalOut = splitPrintedAndReturned(exec.stdout, false).cleanStdout;
-        const passed = exec.verdict === "OK" && compareOutputs(evalOut, tc.expectedOutput, comparisonConfig);
+        const parsedOut = splitPrintedAndReturned(exec.stdout, false);
+        const evalOut = parsedOut.cleanStdout;
+        const passed =
+          exec.verdict === "OK" &&
+          compareOutputs(evalOut, tc.expectedOutput, comparisonConfig, {
+            inplaceParam0: parsedOut.inplaceParam0,
+            methodName,
+          });
         let status = "FAILED";
         if (exec.verdict === "IE") {
           status = "IE";

@@ -1,4 +1,4 @@
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -10,6 +10,95 @@ const SANDBOX_ENV = {
   PATH: process.env.PATH || "/usr/bin:/bin:/usr/local/bin",
   LANG: "en_US.UTF-8",
 };
+
+let cachedToolchain;
+
+function findExecutableCandidates(binName) {
+  const candidates = [];
+  if (binName === "javac" && process.env.JAVAC_PATH) {
+    candidates.push(process.env.JAVAC_PATH.trim());
+  }
+  if (binName === "java" && process.env.JAVA_PATH) {
+    candidates.push(process.env.JAVA_PATH.trim());
+  }
+  if (process.env.JAVA_HOME) {
+    candidates.push(path.join(process.env.JAVA_HOME.trim(), "bin", binName));
+  }
+
+  const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    candidates.push(path.join(dir, binName));
+  }
+
+  const commonDirs = [
+    "/usr/bin",
+    "/usr/local/bin",
+    "/opt/homebrew/opt/openjdk/bin",
+    "/opt/homebrew/opt/openjdk@17/bin",
+    "/opt/homebrew/opt/openjdk@21/bin",
+    "/usr/lib/jvm/default-java/bin",
+    "/usr/lib/jvm/java-21-openjdk-amd64/bin",
+    "/usr/lib/jvm/java-17-openjdk-amd64/bin",
+    "/usr/lib/jvm/java-17-openjdk/bin",
+    "/usr/lib/jvm/java-11-openjdk-amd64/bin",
+  ];
+  for (const dir of commonDirs) {
+    candidates.push(path.join(dir, binName));
+  }
+
+  try {
+    if (fs.existsSync("/usr/lib/jvm")) {
+      for (const entry of fs.readdirSync("/usr/lib/jvm")) {
+        candidates.push(path.join("/usr/lib/jvm", entry, "bin", binName));
+      }
+    }
+  } catch {}
+
+  return Array.from(new Set(candidates.filter(Boolean)));
+}
+
+function resolveJavaToolchain(forceRefresh = false) {
+  if (!forceRefresh && cachedToolchain !== undefined) {
+    return cachedToolchain;
+  }
+
+  const javacCandidates = findExecutableCandidates("javac");
+  const javaCandidates = findExecutableCandidates("java");
+
+  let javacPath = null;
+  for (const cand of javacCandidates) {
+    try {
+      if (!fs.existsSync(cand)) continue;
+      const probe = spawnSync(cand, ["-version"], { encoding: "utf8", timeout: 4000 });
+      if (probe.status === 0) {
+        javacPath = cand;
+        break;
+      }
+    } catch {}
+  }
+
+  if (!javacPath) {
+    cachedToolchain = null;
+    return null;
+  }
+
+  const siblingJava = path.join(path.dirname(javacPath), "java");
+  const orderedJava = [siblingJava, ...javaCandidates];
+  let javaPath = null;
+  for (const cand of orderedJava) {
+    try {
+      if (!fs.existsSync(cand)) continue;
+      const probe = spawnSync(cand, ["-version"], { encoding: "utf8", timeout: 4000 });
+      if (probe.status === 0) {
+        javaPath = cand;
+        break;
+      }
+    } catch {}
+  }
+
+  cachedToolchain = javacPath && javaPath ? { javacPath, javaPath } : null;
+  return cachedToolchain;
+}
 
 function spawnIsolated(cmd, args, { cwd, stdin = "", timeoutMs = 5000 } = {}) {
   return new Promise((resolve) => {
@@ -166,7 +255,27 @@ function parseTimeMemoryStats(rawStderr) {
 }
 
 class IsolatedJavaRunner {
+  isLocalJdkAvailable() {
+    return Boolean(resolveJavaToolchain());
+  }
+
   async compileAndRunJava({ sourceCode, stdin = "", timeLimitMs = 3000, memoryLimitMb = 256 }) {
+    const toolchain = resolveJavaToolchain();
+    if (!toolchain) {
+      return {
+        provider: "local_sandbox",
+        verdict: "IE",
+        statusDescription: "JDK Unavailable",
+        stdout: "",
+        stderr: "Java compiler (javac) is unavailable on the local execution host.",
+        compileOutput: "Java compiler (javac) is unavailable on the local execution host.",
+        executionTimeMs: 0,
+        memoryKb: 0,
+        exitCode: 127,
+        timedOut: false,
+      };
+    }
+
     const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep_java_"));
 
     try {
@@ -176,10 +285,25 @@ class IsolatedJavaRunner {
 
       // 1. Compile in isolated sandbox dir
       const compileRes = await spawnIsolated(
-        "javac",
+        toolchain.javacPath,
         ["-encoding", "UTF-8", "-J-Xmx256m", sourceFile],
         { cwd: sandboxDir, timeoutMs: 12000 }
       );
+
+      if (compileRes.stderr && compileRes.stderr.includes("ENOENT")) {
+        return {
+          provider: "local_sandbox",
+          verdict: "IE",
+          statusDescription: "JDK Unavailable",
+          stdout: "",
+          stderr: compileRes.stderr,
+          compileOutput: "Java compiler (javac) is unavailable on the local execution host.",
+          executionTimeMs: compileRes.elapsedMs,
+          memoryKb: 0,
+          exitCode: 127,
+          timedOut: false,
+        };
+      }
 
       if (compileRes.timedOut) {
         return {
@@ -226,14 +350,14 @@ class IsolatedJavaRunner {
       ];
 
       const hasTimeCmd = fs.existsSync("/usr/bin/time");
-      let execCmd = "java";
+      let execCmd = toolchain.javaPath;
       let execArgs = javaArgs;
       if (hasTimeCmd && process.platform === "darwin") {
         execCmd = "/usr/bin/time";
-        execArgs = ["-l", "java", ...javaArgs];
+        execArgs = ["-l", toolchain.javaPath, ...javaArgs];
       } else if (hasTimeCmd && process.platform === "linux") {
         execCmd = "/usr/bin/time";
-        execArgs = ["-v", "java", ...javaArgs];
+        execArgs = ["-v", toolchain.javaPath, ...javaArgs];
       }
 
       const runRes = await spawnIsolated(execCmd, execArgs, {
@@ -324,7 +448,29 @@ class IsolatedJavaRunner {
     }
   }
 
-  async compileAndRunTestCases({ sourceCode, testCases = [], timeLimitMs = 3000, memoryLimitMb = 256, comparisonConfig = {} }) {
+  async compileAndRunTestCases({ sourceCode, testCases = [], timeLimitMs = 3000, memoryLimitMb = 256, comparisonConfig = {}, methodName = "" }) {
+    const toolchain = resolveJavaToolchain();
+    if (!toolchain) {
+      return {
+        provider: "local_sandbox",
+        verdict: "IE",
+        compileOutput: "Java compiler (javac) is unavailable on the local execution host.",
+        executionTimeMs: 0,
+        memoryKb: 0,
+        results: testCases.map((tc) => ({
+          testCaseId: tc._id,
+          isHidden: Boolean(tc.isHidden || tc.visibility === "hidden"),
+          status: "IE",
+          passed: false,
+          actualOutput: "",
+          errorOutput: "Internal compiler error: javac missing on host",
+          executionTimeMs: 0,
+          memoryKb: 0,
+          weightage: Number(tc.weightage ?? 10),
+        })),
+      };
+    }
+
     const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep_java_batch_"));
 
     try {
@@ -333,7 +479,7 @@ class IsolatedJavaRunner {
       fs.writeFileSync(sourceFile, sourceCode, "utf8");
 
       const compileRes = await spawnIsolated(
-        "javac",
+        toolchain.javacPath,
         ["-encoding", "UTF-8", "-J-Xmx256m", sourceFile],
         { cwd: sandboxDir, timeoutMs: 12000 }
       );
@@ -395,14 +541,14 @@ class IsolatedJavaRunner {
         className,
       ];
 
-      let execCmd = "java";
+      let execCmd = toolchain.javaPath;
       let execArgs = javaArgs;
       if (hasTimeCmd && process.platform === "darwin") {
         execCmd = "/usr/bin/time";
-        execArgs = ["-l", "java", ...javaArgs];
+        execArgs = ["-l", toolchain.javaPath, ...javaArgs];
       } else if (hasTimeCmd && process.platform === "linux") {
         execCmd = "/usr/bin/time";
-        execArgs = ["-v", "java", ...javaArgs];
+        execArgs = ["-v", toolchain.javaPath, ...javaArgs];
       }
 
       const caseResults = [];
@@ -451,7 +597,12 @@ class IsolatedJavaRunner {
           hasRE = true;
           allPassed = false;
           errorOutput = cleanedStderr || `Process exited with code ${runRes.exitCode}`;
-        } else if (compareOutputs(evalActual, tc.expectedOutput, comparisonConfig)) {
+        } else if (
+          compareOutputs(evalActual, tc.expectedOutput, comparisonConfig, {
+            inplaceParam0: parsedOut.inplaceParam0,
+            methodName,
+          })
+        ) {
           status = "PASSED";
           passed = true;
         } else {

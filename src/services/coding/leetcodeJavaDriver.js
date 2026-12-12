@@ -1161,7 +1161,13 @@ function wrapLeetCodeJavaSolution(sourceCode, leetcodeMeta = null) {
             if (!_userPrinted.endsWith("\\n")) System.out.println();
             System.out.println("<<<__SEP_PRINT_END__>>>");
         }
-        System.out.println(${buildSerializerExpr(sig.returnType, "_out")});`;
+        System.out.println(${buildSerializerExpr(sig.returnType, "_out")});${
+          (sig.returnType === "int" || sig.returnType === "Integer") &&
+          sig.params.length > 0 &&
+          /\[\]$/.test(sig.params[0].type)
+            ? `\n        System.out.println("<<<__SEP_INPLACE_P0__>>>" + ${buildSerializerExpr(sig.params[0].type, "_p0")});`
+            : ""
+        }`;
 
     const codec = buildCodecBlock({
       includeTree: helpers.usesTreeNode || helpers.hasTreeClass,
@@ -1282,7 +1288,15 @@ public class Main {
 }
 
 function splitPrintedAndReturned(rawStdout, isWrappedMethod = false) {
-  const raw = String(rawStdout ?? "");
+  let raw = String(rawStdout ?? "");
+  let inplaceParam0 = null;
+  const inplaceRe = /\r?\n?<<<__SEP_INPLACE_P0__>>>([^\r\n]*)/;
+  const inplaceMatch = raw.match(inplaceRe);
+  if (inplaceMatch) {
+    inplaceParam0 = inplaceMatch[1].trim();
+    raw = raw.replace(inplaceRe, "");
+  }
+
   const startMarker = "<<<__SEP_PRINT_START__>>>";
   const endMarker = "<<<__SEP_PRINT_END__>>>";
   const sIdx = raw.indexOf(startMarker);
@@ -1296,6 +1310,7 @@ function splitPrintedAndReturned(rawStdout, isWrappedMethod = false) {
       returnedOutput: returned,
       cleanStdout: returned,
       hasReturnValue: true,
+      inplaceParam0,
     };
   }
 
@@ -1306,6 +1321,7 @@ function splitPrintedAndReturned(rawStdout, isWrappedMethod = false) {
       returnedOutput: trimmed,
       cleanStdout: trimmed,
       hasReturnValue: true,
+      inplaceParam0,
     };
   }
 
@@ -1314,6 +1330,7 @@ function splitPrintedAndReturned(rawStdout, isWrappedMethod = false) {
     returnedOutput: "",
     cleanStdout: raw,
     hasReturnValue: false,
+    inplaceParam0,
   };
 }
 

@@ -2345,6 +2345,33 @@ exports.executeCode = async (req, res) => {
         return result;
 
       } else if (langLower === "java") {
+        const judgeService = require("../services/coding/judgeService");
+        try {
+          const execRes = await judgeService.executeCode({
+            language: "java",
+            sourceCode: code,
+            stdin: inputData,
+          });
+          if (execRes.verdict === "OK") {
+            return { success: true, output: execRes.stdout || "" };
+          }
+          if (execRes.verdict === "CE") {
+            return {
+              success: false,
+              output: "",
+              error: execRes.compileOutput || "Compilation Error",
+              errorType: "Compilation Error",
+            };
+          }
+          return {
+            success: false,
+            output: execRes.stdout || "",
+            error: execRes.stderr || execRes.compileOutput || execRes.statusDescription || "Runtime Error",
+            errorType: execRes.verdict === "TLE" ? "Time Limit Exceeded" : "Runtime Error",
+          };
+        } catch (javaErr) {
+          // Fall back cleanly if Judge0 & javac are both unreachable
+        }
         const classMatch = code.match(/public\s+class\s+(\w+)/);
         const className = classMatch ? classMatch[1] : "Main";
         const javaDir = path.join(tempDir, `java_${uniqueId}`);
@@ -2355,7 +2382,7 @@ exports.executeCode = async (req, res) => {
         const compileResult = await runCommandWithTimeout("javac", [javaFile], "", 10000);
 
         const isMissingJdk = !compileResult.success && (
-          (compileResult.error && compileResult.error.includes("Unable to locate a Java Runtime")) ||
+          (compileResult.error && (compileResult.error.includes("Unable to locate a Java Runtime") || compileResult.error.includes("ENOENT"))) ||
           (compileResult.output && compileResult.output.includes("Unable to locate a Java Runtime")) ||
           (compileResult.error && compileResult.error.includes("command not found"))
         );

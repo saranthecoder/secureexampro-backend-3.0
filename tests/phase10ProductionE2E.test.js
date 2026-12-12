@@ -441,6 +441,32 @@ public class Main {
     assert.equal(forceRes.status, 200);
     assert.equal(forceRes.data.attempt.status, "submitted");
     assert.equal(forceRes.data.attempt.totalScore, 20);
+
+    // 16. Admin grants single reattempt for Candidate 2 and bulk reattempt for Candidates 3 & 4
+    const reattemptSingle = await api(`${CODING_API}/admin/attempts/${attemptIds[1]}/proctor-action`, {
+      method: "POST",
+      token: adminToken,
+      body: { action: "allow_reattempt" },
+    });
+    assert.equal(reattemptSingle.status, 200);
+    assert.equal(reattemptSingle.data.attempt.reattemptGranted, true);
+
+    const cand2Restart = await api(`${CODING_API}/candidate/exams/${examId}/start`, {
+      method: "POST",
+      token: candidateTokens[1],
+      sessionId: "p10-reattempt-1",
+    });
+    assert.equal(cand2Restart.status, 201);
+    assert.equal(cand2Restart.data.attempt.status, "in_progress");
+    assert.notEqual(cand2Restart.data.attempt._id, attemptIds[1]);
+
+    const bulkReattempt = await api(`${CODING_API}/admin/attempts/bulk-reattempt`, {
+      method: "POST",
+      token: adminToken,
+      body: { attemptIds: [attemptIds[2], attemptIds[3]] },
+    });
+    assert.equal(bulkReattempt.status, 200);
+    assert.equal(bulkReattempt.data.deletedCount, 2);
   });
 
   it("imports LeetCode images & class Solution Java template (Same Tree) and executes LeetCode Solution code directly", async () => {

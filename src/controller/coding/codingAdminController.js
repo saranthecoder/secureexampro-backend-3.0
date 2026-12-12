@@ -394,6 +394,18 @@ exports.bulkUpdateSubmitAccess = async (req, res, next) => {
   }
 };
 
+exports.bulkAllowReattempt = async (req, res, next) => {
+  try {
+    const result = await codingAdminService.bulkAllowReattempt(
+      { attemptIds: req.body?.attemptIds },
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
 exports.resetTestAttempt = async (req, res, next) => {
   try {
     assertObjectId(req.params.examId, "examId");

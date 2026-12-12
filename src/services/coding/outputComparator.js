@@ -83,7 +83,86 @@ function normalizeOutput(raw, config = {}) {
   return joined;
 }
 
-function compareOutputs(actual, expected, config = {}) {
+function parseBracketItems(rawArrayText) {
+  const s = String(rawArrayText || "").trim();
+  if (!(s.startsWith("[") && s.endsWith("]"))) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  const items = [];
+  let depth = 0;
+  let inQuote = false;
+  let cur = "";
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (c === '"' && (i === 0 || inner[i - 1] !== "\\")) {
+      inQuote = !inQuote;
+      cur += c;
+    } else if (!inQuote) {
+      if (c === "[" || c === "{" || c === "(") {
+        depth++;
+        cur += c;
+      } else if (c === "]" || c === "}" || c === ")") {
+        depth--;
+        cur += c;
+      } else if (c === "," && depth === 0) {
+        items.push(cur.trim());
+        cur = "";
+      } else {
+        cur += c;
+      }
+    } else {
+      cur += c;
+    }
+  }
+  if (cur.trim()) items.push(cur.trim());
+  return items;
+}
+
+function tryInplaceLeetCodeMatch(normActual, normExpected, config = {}, meta = {}) {
+  const m = String(normExpected || "")
+    .trim()
+    .match(/^(-?\d+)\s*,\s*[A-Za-z_]\w*\s*=\s*(\[[\s\S]*\])$/);
+  if (!m) return null;
+
+  const expectedK = Number(m[1]);
+  if (!Number.isInteger(expectedK) || expectedK < 0) return false;
+  if (!tryNumericEqual(String(normActual || "").trim(), String(expectedK))) {
+    return false;
+  }
+
+  if (!meta?.inplaceParam0) {
+    return false;
+  }
+
+  const expectedItems = parseBracketItems(m[2]);
+  const actualItems = parseBracketItems(meta.inplaceParam0);
+  if (!expectedItems || !actualItems || actualItems.length < expectedK) {
+    return false;
+  }
+
+  const nonWildcardExpected = expectedItems.filter((tok) => tok !== "_");
+  const expectedPrefix =
+    nonWildcardExpected.length >= expectedK
+      ? nonWildcardExpected.slice(0, expectedK)
+      : expectedItems.slice(0, expectedK);
+  const actualPrefix = actualItems.slice(0, expectedK);
+  if (actualPrefix.length !== expectedPrefix.length) {
+    return false;
+  }
+
+  const normalizeTok = (t) => normalizeBracketSpacing(String(t || "").trim());
+  const expNorm = expectedPrefix.map(normalizeTok);
+  const actNorm = actualPrefix.map(normalizeTok);
+
+  if (meta?.methodName === "removeElement" || config?.unorderedInplacePrefix) {
+    expNorm.sort();
+    actNorm.sort();
+  }
+
+  return expNorm.every((val, idx) => val === actNorm[idx]);
+}
+
+function compareOutputs(actual, expected, config = {}, meta = {}) {
   const normActual = normalizeOutput(actual, config);
   const normExpected = normalizeOutput(expected, config);
 
@@ -108,6 +187,11 @@ function compareOutputs(actual, expected, config = {}) {
 
   if (normalizeBracketSpacing(trimmedA) === normalizeBracketSpacing(trimmedE)) {
     return true;
+  }
+
+  const inplaceMatch = tryInplaceLeetCodeMatch(trimmedA, trimmedE, config, meta);
+  if (inplaceMatch !== null) {
+    return inplaceMatch;
   }
 
   return false;

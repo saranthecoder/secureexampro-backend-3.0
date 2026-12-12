@@ -129,8 +129,18 @@ function buildInterviewReportPdfBuffer(report) {
   drawWrapped(
     `Interview Date: ${new Date(report.interviewDate || report.generatedAt || Date.now()).toLocaleString("en-IN")}  |  Duration: ${formatDuration(report.totalDurationSeconds)} (Configured: ${report.configuredDurationMinutes || 20}m)`
   );
+  const scoreOutOf100 = Number(
+    (Number(report.maxScore || 0) === 100
+      ? Number(report.totalScore || 0)
+      : Number(report.percentage || 0)
+    ).toFixed(1)
+  );
+  const rawSuffix =
+    Number(report.maxScore || 0) !== 100 && Number(report.maxScore || 0) > 0
+      ? ` (Raw: ${report.totalScore || 0} / ${report.maxScore})`
+      : "";
   drawWrapped(
-    `Questions Completed: ${report.questionsAnswered || 0} / ${report.questionsTotal || 0}  |  Score: ${report.totalScore || 0} / ${report.maxScore || 0} (${report.percentage || 0}%)  |  Passing Marks: ${report.passingMarks || 0}`,
+    `Questions Completed: ${report.questionsAnswered || 0} / ${report.questionsTotal || 0}  |  Score: ${scoreOutOf100} / 100${rawSuffix} (${report.percentage || 0}%)  |  Passing Marks: ${report.passingMarks || 0}`,
     { bold: true, color: "0.06 0.38 0.24" }
   );
   if (report.overallFeedback) {

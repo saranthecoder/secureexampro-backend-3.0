@@ -48,6 +48,7 @@ router.get("/admin/students", requireAuth, requireRole("admin", "examiner"), cod
 router.get("/admin/exams/:examId/live-monitor", requireAuth, requireRole("admin", "examiner"), codingAdminController.getLiveExamMonitor);
 router.post("/admin/exams/:examId/bulk-submit-access", requireAuth, requireRole("admin", "examiner"), codingAdminController.bulkUpdateSubmitAccess);
 router.post("/admin/exams/:examId/reset-test-attempt", requireAuth, requireRole("admin", "examiner"), codingAdminController.resetTestAttempt);
+router.post("/admin/attempts/bulk-reattempt", requireAuth, requireRole("admin", "examiner"), codingAdminController.bulkAllowReattempt);
 router.post("/admin/attempts/:attemptId/proctor-action", requireAuth, requireRole("admin", "examiner"), codingAdminController.executeProctorAction);
 router.post("/admin/run", requireAuth, requireRole("admin", "examiner"), codingAdminController.runCode);
 

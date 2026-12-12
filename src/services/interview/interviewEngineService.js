@@ -947,10 +947,18 @@ class InterviewEngineService {
           new Set([...prev.improvementSuggestions, ...(ev.improvementSuggestions || [])])
         );
         prev.needsHumanReview = prev.needsHumanReview || Boolean(ev.needsHumanReview);
-        const fb = ev.constructiveFeedback || ev.feedbackSummary;
-        if (fb) {
-          prev.feedbackSummary = `${prev.feedbackSummary} Follow-up: ${fb}`.trim();
+        const rebuiltParts = [];
+        if (prev.matchedConcepts.length > 0) {
+          rebuiltParts.push(`You correctly explained ${prev.matchedConcepts.join(", ")}.`);
         }
+        if (prev.incorrectStatements.length > 0) {
+          rebuiltParts.push(`Correction needed: ${prev.incorrectStatements.join(" ")}`);
+        }
+        if (prev.missingConcepts.length > 0) {
+          rebuiltParts.push(`However, you should also explain ${prev.missingConcepts.join(", ")}.`);
+        }
+        prev.feedbackSummary =
+          rebuiltParts.join(" ") || ev.constructiveFeedback || ev.feedbackSummary || prev.feedbackSummary;
       }
     }
 
