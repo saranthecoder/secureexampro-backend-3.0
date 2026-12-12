@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { compareOutputs } = require("./outputComparator");
+const { splitPrintedAndReturned } = require("./leetcodeJavaDriver");
 
 const MAX_OUTPUT_BYTES = 512 * 1024; // 512 KB cap to prevent output flooding
 const SANDBOX_ENV = {
@@ -107,14 +108,39 @@ function spawnIsolated(cmd, args, { cwd, stdin = "", timeoutMs = 5000 } = {}) {
   });
 }
 
+function stripJavaCommentsAndStrings(source) {
+  return String(source || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, "")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+
 function detectJavaClassName(sourceCode) {
-  const publicMatch = sourceCode.match(/\bpublic\s+(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+  const cleaned = stripJavaCommentsAndStrings(sourceCode);
+  const publicMatch = cleaned.match(/\bpublic\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/);
   if (publicMatch) return publicMatch[1];
 
-  const mainClassMatch = sourceCode.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[\s\S]*?public\s+static\s+void\s+main\s*\(/);
-  if (mainClassMatch) return mainClassMatch[1];
+  // Track brace depth across class declarations so nested classes never steal the enclosing main class name
+  const classRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{]*\{/g;
+  let m;
+  let firstClass = null;
+  while ((m = classRegex.exec(cleaned)) !== null) {
+    const className = m[1];
+    if (!firstClass) firstClass = className;
+    let depth = 1;
+    let pos = classRegex.lastIndex;
+    while (pos < cleaned.length && depth > 0) {
+      if (cleaned[pos] === "{") depth++;
+      else if (cleaned[pos] === "}") depth--;
+      pos++;
+    }
+    const classBody = cleaned.slice(classRegex.lastIndex, pos);
+    if (/\bpublic\s+static\s+void\s+main\s*\(/.test(classBody)) {
+      return className;
+    }
+  }
 
-  return "Main";
+  return firstClass || "Main";
 }
 
 function parseTimeMemoryStats(rawStderr) {
@@ -404,6 +430,8 @@ class IsolatedJavaRunner {
         let passed = false;
         let errorOutput = cleanedStderr;
 
+        const parsedOut = splitPrintedAndReturned(runRes.stdout, false);
+        const evalActual = parsedOut.cleanStdout;
         if (runRes.timedOut) {
           status = "TLE";
           hasTLE = true;
@@ -423,7 +451,7 @@ class IsolatedJavaRunner {
           hasRE = true;
           allPassed = false;
           errorOutput = cleanedStderr || `Process exited with code ${runRes.exitCode}`;
-        } else if (compareOutputs(runRes.stdout, tc.expectedOutput, comparisonConfig)) {
+        } else if (compareOutputs(evalActual, tc.expectedOutput, comparisonConfig)) {
           status = "PASSED";
           passed = true;
         } else {
@@ -436,7 +464,7 @@ class IsolatedJavaRunner {
           isHidden,
           status,
           passed,
-          actualOutput: (runRes.stdout || "").trimEnd(),
+          actualOutput: (evalActual || "").trimEnd(),
           errorOutput,
           executionTimeMs: runRes.elapsedMs,
           memoryKb,

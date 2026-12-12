@@ -80,6 +80,24 @@ class InterviewSessionRepository {
       { new: true, upsert: true }
     ).lean();
   }
+
+  async deleteSessionsForCandidate(templateId, candidateEmail) {
+    const cleanEmail = String(candidateEmail || "").toLowerCase().trim();
+    if (!cleanEmail) return 0;
+    const sessions = await InterviewSession.find(
+      { templateId, candidateEmail: cleanEmail },
+      { _id: 1 }
+    ).lean();
+    if (sessions.length === 0) return 0;
+    const sessionIds = sessions.map((s) => s._id);
+    await Promise.all([
+      InterviewEvaluation.deleteMany({ sessionId: { $in: sessionIds } }),
+      InterviewResponse.deleteMany({ sessionId: { $in: sessionIds } }),
+      InterviewReport.deleteMany({ sessionId: { $in: sessionIds } }),
+    ]);
+    const res = await InterviewSession.deleteMany({ _id: { $in: sessionIds } });
+    return res.deletedCount || sessionIds.length;
+  }
 }
 
 module.exports = new InterviewSessionRepository();

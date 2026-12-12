@@ -72,6 +72,14 @@ class CodingAttemptRepository {
     ).lean();
   }
 
+  async bulkUpdateAttemptsForExam(examId, attemptIds, updateData) {
+    const res = await CandidateCodingAttempt.updateMany(
+      { _id: { $in: attemptIds }, examId, status: "in_progress" },
+      { $set: updateData }
+    );
+    return res.modifiedCount ?? res.nModified ?? 0;
+  }
+
   async incrementViolation(attemptId, { terminate = false, reason = "" } = {}) {
     const update = { $inc: { violationCount: 1 } };
     if (terminate) {
@@ -154,6 +162,23 @@ class CodingAttemptRepository {
     if (Object.keys(inc).length > 0) update.$inc = inc;
     if (Object.keys(set).length > 0) update.$set = set;
     return CandidateCodingAttempt.findByIdAndUpdate(attemptId, update, { new: true }).lean();
+  }
+
+  async deleteAttemptsForCandidate(examId, candidateEmail) {
+    const cleanEmail = String(candidateEmail || "").toLowerCase().trim();
+    if (!cleanEmail) return 0;
+    const attempts = await CandidateCodingAttempt.find({ examId, candidateEmail: cleanEmail }, { _id: 1 }).lean();
+    if (attempts.length === 0) return 0;
+    const attemptIds = attempts.map((a) => a._id);
+    const subs = await CodingSubmission.find({ attemptId: { $in: attemptIds } }, { _id: 1 }).lean();
+    const subIds = subs.map((s) => s._id);
+    await Promise.all([
+      subIds.length > 0 ? CodingSubmissionResult.deleteMany({ submissionId: { $in: subIds } }) : Promise.resolve(),
+      CodingSubmission.deleteMany({ attemptId: { $in: attemptIds } }),
+      ExamViolation.deleteMany({ attemptId: { $in: attemptIds } }),
+    ]);
+    const res = await CandidateCodingAttempt.deleteMany({ _id: { $in: attemptIds } });
+    return res.deletedCount || attemptIds.length;
   }
 }
 

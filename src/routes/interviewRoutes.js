@@ -48,25 +48,26 @@ router.get("/admin/reports/:sessionId", requireAuth, requireRole("admin", "exami
 router.patch("/admin/reports/:sessionId/release", requireAuth, requireRole("admin", "examiner"), interviewAdminController.toggleReportRelease);
 router.get("/admin/reports/:sessionId/pdf", requireAuth, requireRole("admin", "examiner"), interviewAdminController.downloadAdminReportPdf);
 router.post("/admin/sessions/:sessionId/terminate", requireAuth, requireRole("admin", "examiner"), interviewAdminController.terminateActiveSession);
+router.post("/admin/templates/:templateId/reset-test-attempt", requireAuth, requireRole("admin", "examiner"), interviewAdminController.resetTestAttempt);
 
 // ======================== CANDIDATE SAFE ROUTES ========================
-router.post("/candidate/interviews/join-by-code", requireAuth, requireRole("student", "admin"), interviewCandidateController.joinByCode);
-router.get("/candidate/interviews", requireAuth, requireRole("student", "admin"), interviewCandidateController.listAssignedInterviews);
-router.get("/candidate/interviews/:templateId", requireAuth, requireRole("student", "admin"), interviewCandidateController.getInterviewDetails);
-router.get("/candidate/interviews/:templateId/eligibility", requireAuth, requireRole("student", "admin"), interviewCandidateController.getEligibility);
-router.post("/candidate/interviews/:templateId/start", requireAuth, requireRole("student", "admin"), interviewCandidateController.startSession);
-router.post("/candidate/interviews/:templateId/instructions-tts", requireAuth, requireRole("student", "admin"), interviewCandidateController.speakInstructions);
+router.post("/candidate/interviews/join-by-code", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.joinByCode);
+router.get("/candidate/interviews", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.listAssignedInterviews);
+router.get("/candidate/interviews/:templateId", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.getInterviewDetails);
+router.get("/candidate/interviews/:templateId/eligibility", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.getEligibility);
+router.post("/candidate/interviews/:templateId/start", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.startSession);
+router.post("/candidate/interviews/:templateId/instructions-tts", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.speakInstructions);
 
-router.get("/candidate/sessions/:sessionId/state", requireAuth, requireRole("student", "admin"), interviewCandidateController.getSessionState);
-router.post("/candidate/sessions/:sessionId/tts", requireAuth, requireRole("student", "admin"), interviewCandidateController.speakSessionTurn);
-router.post("/candidate/sessions/:sessionId/turn", requireAuth, requireRole("student", "admin"), interviewCandidateController.turnControl);
-router.post("/candidate/sessions/:sessionId/transcribe", requireAuth, requireRole("student", "admin"), audioUpload.single("audio"), interviewCandidateController.transcribeAudioResponse);
-router.post("/candidate/sessions/:sessionId/responses", requireAuth, requireRole("student", "admin"), interviewCandidateController.submitResponse);
-router.get("/candidate/sessions/:sessionId/heartbeat", requireAuth, requireRole("student", "admin"), interviewCandidateController.heartbeat);
-router.post("/candidate/sessions/:sessionId/finish", requireAuth, requireRole("student", "admin"), interviewCandidateController.finishSession);
+router.get("/candidate/sessions/:sessionId/state", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.getSessionState);
+router.post("/candidate/sessions/:sessionId/tts", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.speakSessionTurn);
+router.post("/candidate/sessions/:sessionId/turn", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.turnControl);
+router.post("/candidate/sessions/:sessionId/transcribe", requireAuth, requireRole("student", "admin", "examiner"), audioUpload.single("audio"), interviewCandidateController.transcribeAudioResponse);
+router.post("/candidate/sessions/:sessionId/responses", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.submitResponse);
+router.get("/candidate/sessions/:sessionId/heartbeat", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.heartbeat);
+router.post("/candidate/sessions/:sessionId/finish", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.finishSession);
 router.get("/candidate/sessions/:sessionId/report", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.getSessionReport);
 router.get("/candidate/sessions/:sessionId/report/pdf", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.downloadSessionReportPdf);
-router.get("/candidate/reports", requireAuth, requireRole("student", "admin"), interviewCandidateController.listCandidateReports);
+router.get("/candidate/reports", requireAuth, requireRole("student", "admin", "examiner"), interviewCandidateController.listCandidateReports);
 
 // ======================== SCOPED ERROR HANDLER ========================
 router.use((err, req, res, next) => {

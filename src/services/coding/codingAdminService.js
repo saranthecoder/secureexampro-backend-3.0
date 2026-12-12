@@ -6,6 +6,7 @@ const violationService = require("./violationService");
 const User = require("../../models/User");
 const { aggregateAttemptScore } = require("./scoringEngine");
 const {
+  assertObjectId,
   validateSettingsDTO,
   validateQuestionReadyForExam,
   validateJavaIOCompatibility,
@@ -370,8 +371,24 @@ class CodingAdminService {
     if (!attempt) throw new AppError("Attempt not found.", 404);
     await this.assertExamAccess(attempt.examId, authUser);
 
-    if (!["force_submit", "terminate", "clear_flag"].includes(action)) {
-      throw new AppError("action must be force_submit, terminate, or clear_flag.", 400);
+    if (!["force_submit", "terminate", "clear_flag", "unlock_submit", "lock_submit"].includes(action)) {
+      throw new AppError("action must be force_submit, terminate, clear_flag, unlock_submit, or lock_submit.", 400);
+    }
+
+    if (action === "unlock_submit") {
+      return codingAttemptRepo.updateAttemptById(attemptId, {
+        submitUnlocked: true,
+        submitUnlockedAt: new Date(),
+        submitUnlockedBy: authUser?.email || "admin",
+      });
+    }
+
+    if (action === "lock_submit") {
+      return codingAttemptRepo.updateAttemptById(attemptId, {
+        submitUnlocked: false,
+        submitUnlockedAt: null,
+        submitUnlockedBy: "",
+      });
     }
 
     if (action === "clear_flag") {
@@ -403,6 +420,44 @@ class CodingAdminService {
       submissionMode: "auto_violation",
       totalScore,
     });
+  }
+
+  async bulkUpdateSubmitAccess(examId, { attemptIds = [], action = "unlock_submit" }, authUser) {
+    await this.assertExamAccess(examId, authUser);
+
+    if (!["unlock_submit", "lock_submit"].includes(action)) {
+      throw new AppError("action must be unlock_submit or lock_submit.", 400);
+    }
+
+    if (!Array.isArray(attemptIds) || attemptIds.length === 0) {
+      throw new AppError("Select at least one active student attempt.", 400);
+    }
+
+    attemptIds.forEach((id) => assertObjectId(id, "attemptId"));
+    const uniqueIds = [...new Set(attemptIds.map((id) => String(id)))];
+
+    const unlocked = action === "unlock_submit";
+    const modifiedCount = await codingAttemptRepo.bulkUpdateAttemptsForExam(examId, uniqueIds, {
+      submitUnlocked: unlocked,
+      submitUnlockedAt: unlocked ? new Date() : null,
+      submitUnlockedBy: unlocked ? (authUser?.email || "admin") : "",
+    });
+
+    return {
+      modifiedCount,
+      requestedCount: uniqueIds.length,
+      submitUnlocked: unlocked,
+    };
+  }
+
+  async resetTestAttempt(examId, authUser) {
+    await this.assertExamAccess(examId, authUser);
+    const deletedCount = await codingAttemptRepo.deleteAttemptsForCandidate(examId, authUser?.email);
+    return {
+      examId,
+      candidateEmail: authUser?.email || "",
+      deletedCount,
+    };
   }
 }
 

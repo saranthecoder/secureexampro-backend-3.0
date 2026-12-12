@@ -46,22 +46,24 @@ router.get("/admin/reports/attempts/:attemptId", requireAuth, requireRole("admin
 router.get("/admin/reports/export", requireAuth, requireRole("admin", "examiner"), codingAdminController.exportReportsCsv);
 router.get("/admin/students", requireAuth, requireRole("admin", "examiner"), codingAdminController.listAssignableStudents);
 router.get("/admin/exams/:examId/live-monitor", requireAuth, requireRole("admin", "examiner"), codingAdminController.getLiveExamMonitor);
+router.post("/admin/exams/:examId/bulk-submit-access", requireAuth, requireRole("admin", "examiner"), codingAdminController.bulkUpdateSubmitAccess);
+router.post("/admin/exams/:examId/reset-test-attempt", requireAuth, requireRole("admin", "examiner"), codingAdminController.resetTestAttempt);
 router.post("/admin/attempts/:attemptId/proctor-action", requireAuth, requireRole("admin", "examiner"), codingAdminController.executeProctorAction);
 router.post("/admin/run", requireAuth, requireRole("admin", "examiner"), codingAdminController.runCode);
 
 // ======================== CANDIDATE ROUTES ========================
-router.post("/candidate/exams/join-by-code", requireAuth, requireRole("student", "admin"), codingCandidateController.joinExamByCode);
-router.get("/candidate/exams", requireAuth, requireRole("student", "admin"), codingCandidateController.getAssignedExams);
-router.post("/candidate/exams/:examId/start", requireAuth, requireRole("student", "admin"), codingCandidateController.startExam);
-router.get("/candidate/exams/:examId/questions", requireAuth, requireRole("student", "admin"), codingCandidateController.getExamQuestions);
-router.get("/candidate/attempts/:attemptId/heartbeat", requireAuth, requireRole("student", "admin"), codingCandidateController.heartbeatAttempt);
-router.put("/candidate/attempts/:attemptId/save-code", requireAuth, requireRole("student", "admin"), codingCandidateController.saveSourceCode);
-router.post("/candidate/attempts/:attemptId/run", requireAuth, requireRole("student", "admin"), codingCandidateController.runCode);
-router.post("/candidate/attempts/:attemptId/submissions", requireAuth, requireRole("student", "admin"), codingCandidateController.createSubmission);
-router.get("/candidate/attempts/:attemptId/submissions", requireAuth, requireRole("student", "admin"), codingCandidateController.getPreviousSubmissions);
+router.post("/candidate/exams/join-by-code", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.joinExamByCode);
+router.get("/candidate/exams", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.getAssignedExams);
+router.post("/candidate/exams/:examId/start", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.startExam);
+router.get("/candidate/exams/:examId/questions", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.getExamQuestions);
+router.get("/candidate/attempts/:attemptId/heartbeat", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.heartbeatAttempt);
+router.put("/candidate/attempts/:attemptId/save-code", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.saveSourceCode);
+router.post("/candidate/attempts/:attemptId/run", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.runCode);
+router.post("/candidate/attempts/:attemptId/submissions", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.createSubmission);
+router.get("/candidate/attempts/:attemptId/submissions", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.getPreviousSubmissions);
 router.get("/candidate/submissions/:submissionId/results", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.getSubmissionResults);
-router.post("/candidate/attempts/:attemptId/violations", requireAuth, requireRole("student", "admin"), codingCandidateController.logViolation);
-router.post("/candidate/attempts/:attemptId/finish", requireAuth, requireRole("student", "admin"), codingCandidateController.finishAttempt);
+router.post("/candidate/attempts/:attemptId/violations", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.logViolation);
+router.post("/candidate/attempts/:attemptId/finish", requireAuth, requireRole("student", "admin", "examiner"), codingCandidateController.finishAttempt);
 
 // ======================== SCOPED ERROR HANDLER ========================
 router.use((err, req, res, next) => {

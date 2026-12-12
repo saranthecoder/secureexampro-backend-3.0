@@ -374,3 +374,13 @@ exports.terminateActiveSession = async (req, res, next) => {
     next(err);
   }
 };
+
+exports.resetTestAttempt = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.templateId, "templateId");
+    const result = await interviewAdminService.resetTestAttempt(req.params.templateId, req.authUser);
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};

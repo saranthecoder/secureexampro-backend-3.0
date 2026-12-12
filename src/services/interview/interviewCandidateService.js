@@ -7,6 +7,13 @@ const InterviewReport = require("../../models/interview/InterviewReport");
 class InterviewCandidateService {
   isCandidateEligible(template, authUser) {
     if (authUser.role === "admin") return true;
+    if (
+      authUser.role === "examiner" &&
+      (template.createdBy === authUser.email ||
+        (template.createdById && template.createdById.toString() === authUser.id))
+    ) {
+      return true;
+    }
     const email = (authUser.email || "").toLowerCase().trim();
     const regId = (authUser.registerId || "").toUpperCase().trim();
     const batch = (authUser.batch || "").trim();

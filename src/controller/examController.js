@@ -2580,6 +2580,121 @@ function compareOutputValues(actual, expected) {
 
 exports.activeCandidates = activeCandidates;
 
+// Cache proxied Paper Code PDFs in memory so concurrent students load reliably even on flaky links
+const paperPdfCache = new Map();
+const PAPER_PDF_CACHE_TTL_MS = 15 * 60 * 1000;
+const PAPER_PDF_CACHE_MAX_ENTRIES = 40;
+
+function resolvePdfDownloadUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const clean = rawUrl.trim();
+  const fileMatch =
+    clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+    clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (fileMatch && fileMatch[1]) {
+    return `https://drive.google.com/uc?export=download&id=${fileMatch[1]}`;
+  }
+  const docMatch = clean.match(/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/);
+  if (docMatch && docMatch[1]) {
+    return `https://docs.google.com/document/d/${docMatch[1]}/export?format=pdf`;
+  }
+  return clean;
+}
+
+exports.getPaperCodePdf = async (req, res) => {
+  try {
+    const cleanCode = (req.params.examCode || "").trim();
+    const requestedSet = decodeURIComponent(req.params.setName || "").trim();
+    if (!cleanCode) {
+      return res.status(400).json({ message: "Exam code is required" });
+    }
+
+    const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exam = await Exam.findOne({ examCode: new RegExp(`^${escapedCode}$`, "i") })
+      .select("questionSets")
+      .lean();
+    if (!exam || !Array.isArray(exam.questionSets) || exam.questionSets.length === 0) {
+      return res.status(404).json({ message: "Question sets not found for this exam" });
+    }
+
+    const setObj =
+      exam.questionSets.find(
+        (qs) => (qs.setName || "").trim().toLowerCase() === requestedSet.toLowerCase()
+      ) || exam.questionSets[0];
+
+    const downloadUrl = resolvePdfDownloadUrl(setObj?.driveUrl || "");
+    if (!downloadUrl) {
+      return res.status(404).json({ message: "Question paper URL is not attached for this set" });
+    }
+
+    const now = Date.now();
+    const cached = paperPdfCache.get(downloadUrl);
+    if (cached && now - cached.cachedAt < PAPER_PDF_CACHE_TTL_MS) {
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Length", String(cached.buffer.length));
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.send(cached.buffer);
+    }
+
+    let upstream = await fetch(downloadUrl, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(25000),
+      headers: { "User-Agent": "SecureExamPro-PaperViewer/1.0" },
+    });
+
+    if (!upstream.ok) {
+      return res.status(502).json({
+        message: `Unable to fetch question paper document (status ${upstream.status}).`,
+      });
+    }
+
+    let buf = Buffer.from(await upstream.arrayBuffer());
+
+    // Handle Google Drive virus-scan interstitial HTML page for larger PDFs
+    if (buf.subarray(0, 4).toString("utf8") !== "%PDF") {
+      const htmlText = buf.toString("utf8", 0, Math.min(buf.length, 4096));
+      const confirmMatch = htmlText.match(/confirm=([0-9A-Za-z_-]+)/);
+      const uuidMatch = htmlText.match(/uuid=([0-9A-Za-z_-]+)/);
+      if (confirmMatch) {
+        const retryUrl = `${downloadUrl}&confirm=${confirmMatch[1]}${
+          uuidMatch ? `&uuid=${uuidMatch[1]}` : ""
+        }`;
+        upstream = await fetch(retryUrl, {
+          redirect: "follow",
+          signal: AbortSignal.timeout(25000),
+          headers: { "User-Agent": "SecureExamPro-PaperViewer/1.0" },
+        });
+        if (upstream.ok) {
+          buf = Buffer.from(await upstream.arrayBuffer());
+        }
+      }
+    }
+
+    if (buf.subarray(0, 4).toString("utf8") !== "%PDF") {
+      return res.status(422).json({
+        message: "Document is not directly streamable as PDF; fallback viewer required.",
+      });
+    }
+
+    if (paperPdfCache.size >= PAPER_PDF_CACHE_MAX_ENTRIES) {
+      const oldestKey = paperPdfCache.keys().next().value;
+      if (oldestKey) paperPdfCache.delete(oldestKey);
+    }
+    paperPdfCache.set(downloadUrl, { buffer: buf, cachedAt: now });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Length", String(buf.length));
+    res.setHeader("Cache-Control", "public, max-age=300");
+    return res.send(buf);
+  } catch (error) {
+    console.error("Failed to stream Paper Code PDF:", error);
+    return res.status(502).json({
+      message: "Network timeout while loading question paper. Please retry.",
+    });
+  }
+};
+
+
 
 
 

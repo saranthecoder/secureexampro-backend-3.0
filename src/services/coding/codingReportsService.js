@@ -862,6 +862,21 @@ class CodingReportsService {
           questionIndexById.get(att.lastActiveQuestionId.toString())
         : null;
 
+      const drafts = Array.isArray(att.savedDrafts)
+        ? att.savedDrafts.map((d) => {
+            const qMeta =
+              scopedIndexById.get(d.questionId?.toString()) ||
+              questionIndexById.get(d.questionId?.toString());
+            return {
+              questionId: d.questionId,
+              title: qMeta ? `Q${qMeta.index}: ${qMeta.title}` : "Coding Question",
+              language: d.language || "java",
+              sourceCode: d.sourceCode || "",
+              updatedAt: d.updatedAt || null,
+            };
+          })
+        : [];
+
       return {
         attemptId: att._id,
         candidateName: att.candidateName || "Candidate",
@@ -880,6 +895,10 @@ class CodingReportsService {
         tabSwitchCount: att.tabSwitchCount || 0,
         fullscreenExitCount: att.fullscreenExitCount || 0,
         flaggedForReview: Boolean(att.flaggedForReview),
+        submitUnlocked: Boolean(att.submitUnlocked),
+        submitUnlockedAt: att.submitUnlockedAt || null,
+        draftCount: drafts.filter((d) => d.sourceCode.trim().length > 0).length,
+        drafts,
         kioskType: att.environmentInfo?.kioskType || "Browser",
         lastHeartbeatAt: att.lastHeartbeatAt || att.updatedAt,
         lastSavedAt: att.lastSavedAt || null,
@@ -919,6 +938,10 @@ class CodingReportsService {
         tabSwitchCount: 0,
         fullscreenExitCount: 0,
         flaggedForReview: false,
+        submitUnlocked: false,
+        submitUnlockedAt: null,
+        draftCount: 0,
+        drafts: [],
         kioskType: "—",
         lastHeartbeatAt: null,
         lastSavedAt: null,
@@ -943,6 +966,7 @@ class CodingReportsService {
           (exam.assignedCandidates?.length || 0) + (exam.assignedRegisterIds?.length || 0)
         ),
         assignedBatches: exam.assignedBatches || [],
+        requireAdminSubmitApproval: settings?.requireAdminSubmitApproval !== false,
       },
       summary: {
         totalTracked: liveRows.length,

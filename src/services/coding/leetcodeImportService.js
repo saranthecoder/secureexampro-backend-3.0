@@ -301,7 +301,12 @@ class LeetCodeImportService {
       }
     } catch {}
 
-    const hasLeetCodeJava = Boolean(javaTemplate && /\bclass\s+Solution\b/.test(javaTemplate));
+    const hasLeetCodeJava = Boolean(
+      javaTemplate &&
+        (/\bclass\s+Solution\b/.test(javaTemplate) ||
+          /\bclass\s+[A-Za-z_]\w*\b/.test(javaTemplate)) &&
+        !/\bpublic\s+static\s+void\s+main\s*\(/.test(javaTemplate)
+    );
     const parsed = parseLeetCodeContent(q.content || "", {
       exampleTestcaseList: Array.isArray(q.exampleTestcaseList) ? q.exampleTestcaseList : [],
       useLeetCodeDriver: hasLeetCodeJava,
@@ -316,7 +321,7 @@ class LeetCodeImportService {
       problemStatement: parsed.description || htmlToPlainText(q.content || ""),
       problemHtml: parsed.descriptionHtml || "",
       inputFormat: hasLeetCodeJava
-        ? `Implement ${parsedMeta?.methodName ? `\`${parsedMeta.methodName}\` inside ` : ""}\`class Solution\` (LeetCode format).`
+        ? `Implement ${parsedMeta?.methodName ? `\`${parsedMeta.methodName}\` inside ` : ""}the provided Java template (LeetCode format).`
         : "Standard input (stdin) formatted for Java Scanner/BufferedReader.",
       outputFormat: hasLeetCodeJava
         ? "Return the expected Java type directly from the Solution method."

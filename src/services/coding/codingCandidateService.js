@@ -27,6 +27,12 @@ function enforceRunRateLimit(key, maxPerMinute = 20) {
 class CodingCandidateService {
   assertCandidateAssigned(exam, authUser) {
     if (authUser.role === "admin") return;
+    if (
+      authUser.role === "examiner" &&
+      (exam.createdBy === authUser.email || (exam.createdById && exam.createdById.toString() === authUser.id))
+    ) {
+      return;
+    }
 
     const emailMatch = (exam.assignedCandidates || []).includes(authUser.email);
     const regMatch = authUser.registerId && (exam.assignedRegisterIds || []).includes(authUser.registerId);
@@ -580,6 +586,8 @@ class CodingCandidateService {
       expiresAt: attempt.expiresAt,
       serverTime: now.toISOString(),
       remainingSeconds,
+      submitUnlocked: Boolean(attempt.submitUnlocked),
+      requireAdminSubmitApproval: settings?.requireAdminSubmitApproval !== false,
       lastActiveQuestionId: attempt.lastActiveQuestionId || null,
       lastSavedAt: attempt.lastSavedAt || null,
       settings,
@@ -605,9 +613,9 @@ class CodingCandidateService {
       new Date(exam.endTime).getTime()
     );
 
+    const settings = await codingExamRepo.getSettings(exam._id);
     let autoSubmitted = false;
     if (attempt.status === "in_progress" && now.getTime() >= effectiveDeadlineMs) {
-      const settings = await codingExamRepo.getSettings(exam._id);
       attempt = await this.finalizeExpiredAttempt(attempt, exam, settings, authUser);
       autoSubmitted = attempt.status === "submitted";
     }
@@ -625,6 +633,8 @@ class CodingCandidateService {
       isLocked: attempt.status !== "in_progress" || Boolean(attempt.attemptsDisabled || attempt.isTerminated),
       terminated: attempt.status === "terminated" || Boolean(attempt.isTerminated),
       terminationReason: attempt.terminationReason || "",
+      submitUnlocked: Boolean(attempt.submitUnlocked),
+      requireAdminSubmitApproval: settings?.requireAdminSubmitApproval !== false,
       autoSubmitted,
       totalScore: attempt.totalScore || 0,
       maxScore: attempt.maxScore || exam.totalMarks || 0,
@@ -649,6 +659,13 @@ class CodingCandidateService {
     }
 
     const settings = await codingExamRepo.getSettings(exam._id);
+    if (dto.submissionType === "submit" && settings?.requireAdminSubmitApproval !== false && !attempt.submitUnlocked) {
+      throw new AppError(
+        "Submit button is locked. Please ask the administrator to inspect your code and activate Submit access.",
+        403,
+        { code: "SUBMIT_NOT_ACTIVATED" }
+      );
+    }
     const allowedLangs = settings?.allowedLanguages?.length ? settings.allowedLanguages : question.allowedLanguages;
     if (!allowedLangs.includes(dto.language)) {
       throw new AppError(`Language '${dto.language}' is not permitted for this examination.`, 400);
@@ -754,6 +771,13 @@ class CodingCandidateService {
     }
 
     const settings = await codingExamRepo.getSettings(exam._id);
+    if (dto.submissionType === "submit" && settings?.requireAdminSubmitApproval !== false && !attempt.submitUnlocked) {
+      throw new AppError(
+        "Submit button is locked. Please ask the administrator to inspect your code and activate Submit access.",
+        403,
+        { code: "SUBMIT_NOT_ACTIVATED" }
+      );
+    }
     const allowedLangs = settings?.allowedLanguages?.length ? settings.allowedLanguages : question.allowedLanguages;
     if (!allowedLangs.includes(dto.language)) {
       throw new AppError(`Language '${dto.language}' is not permitted for this examination.`, 400);
@@ -1071,6 +1095,14 @@ class CodingCandidateService {
 
     const now = new Date();
     const expired = now.getTime() >= new Date(attempt.expiresAt).getTime();
+
+    if (!isAuto && !expired && settings?.requireAdminSubmitApproval !== false && !attempt.submitUnlocked) {
+      throw new AppError(
+        "Submit Exam is locked. Please ask the administrator to inspect your code and activate Submit access.",
+        403,
+        { code: "SUBMIT_NOT_ACTIVATED" }
+      );
+    }
 
     if ((isAuto || expired) && exam && settings?.autoSubmitOnTimeUp !== false) {
       await this.evaluatePendingDrafts(attempt, exam, settings, authUser);

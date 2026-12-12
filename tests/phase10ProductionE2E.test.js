@@ -291,6 +291,24 @@ public class Main {
     assert.equal(runCheck.status, 200);
     assert.equal(runCheck.data.result.stdout.trim(), "6");
 
+    // 9b. Verify submit is blocked until Admin inspects student & activates Submit access
+    const blockedBeforeUnlock = await api(`${CODING_API}/candidate/attempts/${attemptIds[0]}/submissions`, {
+      method: "POST",
+      token: candidateTokens[0],
+      body: { questionId: q1Id, language: "java", sourceCode: q1Solution, submissionType: "submit" },
+    });
+    assert.equal(blockedBeforeUnlock.status, 403);
+
+    // Admin activates Submit access in bulk for all 6 selected candidates
+    const bulkUnlock = await api(`${CODING_API}/admin/exams/${examId}/bulk-submit-access`, {
+      method: "POST",
+      token: adminToken,
+      body: { attemptIds, action: "unlock_submit" },
+    });
+    assert.equal(bulkUnlock.status, 200);
+    assert.equal(bulkUnlock.data.modifiedCount, 6);
+    assert.equal(bulkUnlock.data.submitUnlocked, true);
+
     // 10-11. Performance & Concurrency: all 6 candidates submit Q1 in parallel!
     // Candidates 0..4 submit valid solution; Candidate 5 submits syntax error (CE)
     const concurrentSubmits = await Promise.all(
@@ -580,6 +598,25 @@ public class Main {
       token: adminToken,
     });
     assert.equal(delOkQ.status, 200);
+
+    // Verify admin can test-attend their own exam and reset their test attempt
+    const adminJoinTest = await api(`${CODING_API}/candidate/exams/join-by-code`, {
+      method: "POST",
+      token: adminToken,
+      body: { examCode: joinCode },
+    });
+    assert.equal(adminJoinTest.status, 200);
+    const adminStartTest = await api(`${CODING_API}/candidate/exams/${codeExamId}/start`, {
+      method: "POST",
+      token: adminToken,
+    });
+    assert.equal([200, 201].includes(adminStartTest.status), true);
+    const adminResetRes = await api(`${CODING_API}/admin/exams/${codeExamId}/reset-test-attempt`, {
+      method: "POST",
+      token: adminToken,
+    });
+    assert.equal(adminResetRes.status, 200);
+    assert.equal(adminResetRes.data.deletedCount >= 1, true);
 
     const forceDelExam = await api(`${CODING_API}/admin/exams/${codeExamId}?force=true`, {
       method: "DELETE",

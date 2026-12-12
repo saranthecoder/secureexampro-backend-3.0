@@ -387,6 +387,7 @@ function validateSettingsDTO(body) {
     "showHiddenPassCountOnly",
     "autoSubmitOnTimeUp",
     "autoDisqualifyOnMaxViolations",
+    "requireAdminSubmitApproval",
   ];
   boolFields.forEach((f) => {
     if (body[f] !== undefined) {

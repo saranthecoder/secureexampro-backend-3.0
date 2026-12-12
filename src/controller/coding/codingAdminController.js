@@ -376,3 +376,30 @@ exports.executeProctorAction = async (req, res, next) => {
     next(err);
   }
 };
+
+exports.bulkUpdateSubmitAccess = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.examId, "examId");
+    const result = await codingAdminService.bulkUpdateSubmitAccess(
+      req.params.examId,
+      {
+        attemptIds: req.body?.attemptIds,
+        action: req.body?.action || "unlock_submit",
+      },
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.resetTestAttempt = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.examId, "examId");
+    const result = await codingAdminService.resetTestAttempt(req.params.examId, req.authUser);
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};

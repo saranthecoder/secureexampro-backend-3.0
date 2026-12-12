@@ -29,7 +29,8 @@ const {
   getStudentReports,
   toggleResultRelease,
   sendScores,
-  executeCode
+  executeCode,
+  getPaperCodePdf
 } = require("../controller/examController");
 
 const upload = multer({ dest: "uploads/" });
@@ -69,6 +70,7 @@ router.post("/coding/toggle-ide-access/:examCode/:email", toggleLocalIdeAccess);
 router.post("/coding/complete-exam/:examCode/:email", completeCodingExam);
 router.post("/coding/close-all/:examCode", closeAllCodingPapers);
 router.put("/paper-code/manual-marks/:examCode/:email", updatePaperCodeManualMarks);
+router.get("/paper-pdf/:examCode/:setName", getPaperCodePdf);
 
 // 🔥 Student fetch questions
 router.get(

@@ -364,6 +364,16 @@ class InterviewAdminService {
 
     return { evaluation: ev.toObject(), report: updatedReport };
   }
+
+  async resetTestAttempt(templateId, authUser) {
+    await this.assertTemplateAccess(templateId, authUser);
+    const deletedCount = await sessionRepo.deleteSessionsForCandidate(templateId, authUser?.email);
+    return {
+      templateId,
+      candidateEmail: authUser?.email || "",
+      deletedCount,
+    };
+  }
 }
 
 function sessionIdMutableCheck(id) {

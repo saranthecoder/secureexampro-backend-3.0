@@ -64,6 +64,9 @@ const candidateCodingAttemptSchema = new mongoose.Schema(
     },
     isTerminated: { type: Boolean, default: false },
     terminationReason: { type: String, default: "" },
+    submitUnlocked: { type: Boolean, default: false },
+    submitUnlockedAt: { type: Date, default: null },
+    submitUnlockedBy: { type: String, default: "" },
   },
   { timestamps: true }
 );

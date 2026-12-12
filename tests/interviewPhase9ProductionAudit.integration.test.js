@@ -521,5 +521,21 @@ describe("Phase 9 — AI Voice Interview Complete Integration, Security, Recover
       body: JSON.stringify({ transcript: "Trying to submit after terminate", idempotencyKey: `blk_${RUN_ID}` }),
     });
     assert.equal(blockedSubmit.status, 403);
+
+    // Examiner/owner can attend their own interview in QA test mode and reset their test session cleanly
+    const ownerStart = await fetch(`${BASE_URL}/candidate/interviews/${mainTemplateId}/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${examinerToken}`, "x-exam-session-id": `qa_${RUN_ID}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(ownerStart.status, 200);
+    const ownerReset = await fetch(`${BASE_URL}/admin/templates/${mainTemplateId}/reset-test-attempt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${examinerToken}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(ownerReset.status, 200);
+    const ownerResetJson = await ownerReset.json();
+    assert.equal(ownerResetJson.deletedCount >= 1, true);
   });
 });

@@ -51,6 +51,7 @@ const codingExamSettingsSchema = new mongoose.Schema(
     showHiddenPassCountOnly: { type: Boolean, default: true },
     autoSubmitOnTimeUp: { type: Boolean, default: true },
     autoDisqualifyOnMaxViolations: { type: Boolean, default: false },
+    requireAdminSubmitApproval: { type: Boolean, default: true },
     // Output comparison configuration
     outputComparison: {
       mode: {
