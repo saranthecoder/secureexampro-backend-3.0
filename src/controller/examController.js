@@ -516,7 +516,12 @@ exports.getExamByCode = async (req, res) => {
     // Send Questions (without answers)
     // ===============================
 
-    const questionsForStudent = (exam.questions || []).map((q) => {
+    const isPaperCodeExam =
+      exam.assessmentType === "paper_code" || exam.assessmentType === "coding_hybrid";
+
+    const questionsForStudent = isPaperCodeExam
+      ? []
+      : (exam.questions || []).map((q) => {
       const qText = (q.question || q["Question"] || q.title || q["Problem Statement"] || "").toString().trim();
       const optA = q.options?.A || q["Option A"] || q.optionA || (q.options instanceof Map ? q.options.get("A") : "") || "";
       const optB = q.options?.B || q["Option B"] || q.optionB || (q.options instanceof Map ? q.options.get("B") : "") || "";
