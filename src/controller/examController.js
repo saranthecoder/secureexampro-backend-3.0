@@ -6,6 +6,16 @@ const XLSX = require("xlsx");
 const fs = require("fs");
 
 const activeSubmissions = new Set();
+const lobbyAdmissions = new Map();
+
+function getDeterministicWaitSeconds(email, maxDelay) {
+  const safeMax = Math.max(5, maxDelay || 10);
+  let hash = 0;
+  for (let i = 0; i < email.length; i++) {
+    hash = email.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return 5 + (Math.abs(hash) % (safeMax - 4));
+}
 
 function normalizeText(str) {
   if (!str) return "";
@@ -269,7 +279,7 @@ exports.createExam = async (req, res) => {
 // 🔥 GET ALL EXAMS (Filtered by createdBy for Examiners)
 exports.getAllExams = async (req, res) => {
   try {
-    const { createdBy } = req.query;
+    const { createdBy, summary } = req.query;
     const filter = {};
     if (createdBy && createdBy.trim()) {
       const clean = createdBy.trim();
@@ -280,7 +290,67 @@ exports.getAllExams = async (req, res) => {
       ];
     }
 
-    const exams = await Exam.find(filter).sort({ createdAt: -1 });
+    if (summary === "1" || summary === "true") {
+      const exams = await Exam.aggregate([
+        { $match: filter },
+        { $sort: { createdAt: -1 } },
+        {
+          $project: {
+            title: 1,
+            examCode: 1,
+            duration: 1,
+            startTime: 1,
+            endTime: 1,
+            assessmentType: 1,
+            cameraMonitor: 1,
+            aiProctorActive: 1,
+            micMonitor: 1,
+            screenShareMonitor: 1,
+            trackTabSwitches: 1,
+            trackFullScreenExit: 1,
+            trackInternetIssues: 1,
+            maxTabSwitches: 1,
+            maxFullScreenExits: 1,
+            dispatchPolicy: 1,
+            isResultReleased: 1,
+            createdBy: 1,
+            adminEmail: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            questionCount: { $size: { $ifNull: ["$questions", []] } },
+            totalMarks: {
+              $sum: {
+                $map: {
+                  input: { $ifNull: ["$questions", []] },
+                  as: "q",
+                  in: { $ifNull: ["$$q.marks", 1] }
+                }
+              }
+            },
+            questionSets: {
+              $map: {
+                input: { $ifNull: ["$questionSets", []] },
+                as: "qs",
+                in: {
+                  setName: "$$qs.setName",
+                  title: "$$qs.title",
+                  paperMaxMarks: "$$qs.paperMaxMarks",
+                  executionMaxMarks: "$$qs.executionMaxMarks"
+                }
+              }
+            }
+          }
+        }
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        count: exams.length,
+        exams
+      });
+    }
+
+    const exams = await Exam.find(filter).sort({ createdAt: -1 }).lean();
 
     res.status(200).json({
       success: true,
@@ -296,12 +366,35 @@ exports.getAllExams = async (req, res) => {
   }
 };
 
+// 🔥 GET FULL EXAM DETAILS FOR ADMIN / EXAMINER ON DEMAND
+exports.getAdminExamDetails = async (req, res) => {
+  try {
+    const cleanCode = (req.params.examCode || "").trim();
+    let exam = await Exam.findOne({ examCode: cleanCode }).lean();
+    if (!exam && cleanCode) {
+      const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      exam = await Exam.findOne({ examCode: new RegExp(`^${escapedCode}$`, "i") }).lean();
+    }
+    if (!exam) {
+      return res.status(404).json({ message: "Exam not found" });
+    }
+    res.status(200).json({ success: true, exam });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.getExamByCode = async (req, res) => {
   try {
     const { examCode } = req.params;
-    const { email } = req.query;
+    const { email, preview } = req.query;
+    const cleanCode = (examCode || "").trim();
 
-    const exam = await Exam.findOne({ examCode });
+    let exam = await Exam.findOne({ examCode: cleanCode });
+    if (!exam && cleanCode) {
+      const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      exam = await Exam.findOne({ examCode: new RegExp(`^${escapedCode}$`, "i") });
+    }
 
     if (!exam)
       return res.status(404).json({ message: "Exam not found" });
@@ -317,22 +410,24 @@ exports.getExamByCode = async (req, res) => {
     // Dynamic Lobby Check based on Traffic Capacity & Settings
     let isLobbyRequired = false;
     let delaySeconds = 0;
+    let lobbyMode = "auto";
     try {
-      const TrafficConfig = require("../models/TrafficConfig");
       const BackendServer = require("../models/BackendServer");
-      const trafficConfig = await TrafficConfig.findOne();
-      const allActiveServers = await BackendServer.find({ isActive: true });
+      const trafficRoutes = require("../routes/trafficRoutes");
+      const [trafficConfig, allActiveServers] = await Promise.all([
+        TrafficConfig.findOne().lean(),
+        BackendServer.find({ isActive: true }).lean()
+      ]);
       const activeServersCount = Math.max(1, allActiveServers.length);
 
-      // Scale cluster capacity dynamically based on active registered servers (50 per node)
-      const maxCap = (trafficConfig?.maxCapacity && trafficConfig?.maxCapacity !== 50) ? trafficConfig.maxCapacity : (activeServersCount * 50);
-      const lobbyMode = trafficConfig?.lobbyMode || "auto";
+      const maxCap = trafficRoutes.computeEffectiveMaxCapacity
+        ? trafficRoutes.computeEffectiveMaxCapacity(trafficConfig, activeServersCount)
+        : ((trafficConfig?.maxCapacity && trafficConfig?.maxCapacity !== 50) ? trafficConfig.maxCapacity : (activeServersCount * 50));
+      lobbyMode = trafficConfig?.lobbyMode || "auto";
 
-      const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000);
-      const activeCount = await Result.countDocuments({
-        updatedAt: { $gte: tenMinsAgo },
-        submittedAt: { $exists: false }
-      }) || 0;
+      const activeCount = trafficRoutes.getLiveCandidateCount
+        ? await trafficRoutes.getLiveCandidateCount()
+        : 0;
 
       if (lobbyMode === "force_enabled") {
         isLobbyRequired = true;
@@ -385,54 +480,74 @@ exports.getExamByCode = async (req, res) => {
       });
     }
 
-    // Lobby waiting room staggered check (only if student email is provided & traffic capacity requires lobby)
-    if (email && isLobbyRequired && delaySeconds > 0) {
-      const allowedTimeMs = startTimeMs + (delaySeconds * 1000);
-      if (nowMs < allowedTimeMs) {
-        return res.json({
-          title: exam.title,
-          duration: exam.duration,
-          examCode: exam.examCode,
-          startTime: exam.startTime,
-          endTime: exam.endTime,
-          questions: [],
-          inWaitingLobby: true,
-          waitTimeRemaining: Math.ceil((allowedTimeMs - nowMs) / 1000),
-          cameraMonitor: exam.cameraMonitor || false,
-          aiProctorActive: exam.aiProctorActive || false,
-          micMonitor: exam.micMonitor || false,
-          screenShareMonitor: exam.screenShareMonitor || false,
-          trackTabSwitches: exam.trackTabSwitches !== false,
-          trackFullScreenExit: exam.trackFullScreenExit !== false,
-          trackInternetIssues: exam.trackInternetIssues !== false,
-          maxTabSwitches: exam.maxTabSwitches || 3,
-          maxFullScreenExits: exam.maxFullScreenExits || 3,
-          assessmentType: exam.assessmentType || "standard",
-          questionSets: exam.questionSets || [],
-          hasNegativeMarking,
-          maxNegativeMark,
-          serverTime: now
-        });
-      }
-    }
-
     // ===============================
     // 🔥 DYNAMIC COLLECTION CHECK
     // ===============================
+    const cleanEmail = email ? email.toString().toLowerCase().trim() : "";
 
-    if (email) {
-      const collectionName = `${examCode}_results`;
-
+    if (cleanEmail) {
+      const collectionName = `${exam.examCode.toUpperCase()}_results`;
       const resultCollection = mongoose.connection.collection(collectionName);
-
       const existingResult = await resultCollection.findOne({
-        studentEmail: email,
+        studentEmail: cleanEmail,
       });
 
       if (existingResult) {
         return res.status(403).json({
           message: "You have already submitted this exam.",
         });
+      }
+    }
+
+    // Lobby waiting room staggered check (only when student email is provided, not preview-only, & traffic requires lobby)
+    if (cleanEmail) {
+      const admissionKey = `${exam.examCode.toUpperCase()}:${cleanEmail}`;
+
+      if (!isLobbyRequired || delaySeconds <= 0) {
+        lobbyAdmissions.delete(admissionKey);
+      } else if (preview !== "1") {
+        let entry = lobbyAdmissions.get(admissionKey);
+        const sessionMaxAgeMs = Math.max(60, (exam.duration || 60) + 60) * 60 * 1000;
+
+        if (!entry || entry.mode !== lobbyMode || (nowMs - entry.createdAt > sessionMaxAgeMs)) {
+          const waitSec = getDeterministicWaitSeconds(cleanEmail, delaySeconds);
+          entry = {
+            admittedAt: nowMs + (waitSec * 1000),
+            admitted: false,
+            mode: lobbyMode,
+            createdAt: nowMs
+          };
+          lobbyAdmissions.set(admissionKey, entry);
+        }
+
+        if (!entry.admitted && nowMs < entry.admittedAt) {
+          return res.json({
+            title: exam.title,
+            duration: exam.duration,
+            examCode: exam.examCode,
+            startTime: exam.startTime,
+            endTime: exam.endTime,
+            questions: [],
+            inWaitingLobby: true,
+            waitTimeRemaining: Math.max(1, Math.ceil((entry.admittedAt - nowMs) / 1000)),
+            cameraMonitor: exam.cameraMonitor || false,
+            aiProctorActive: exam.aiProctorActive || false,
+            micMonitor: exam.micMonitor || false,
+            screenShareMonitor: exam.screenShareMonitor || false,
+            trackTabSwitches: exam.trackTabSwitches !== false,
+            trackFullScreenExit: exam.trackFullScreenExit !== false,
+            trackInternetIssues: exam.trackInternetIssues !== false,
+            maxTabSwitches: exam.maxTabSwitches || 3,
+            maxFullScreenExits: exam.maxFullScreenExits || 3,
+            assessmentType: exam.assessmentType || "standard",
+            questionSets: exam.questionSets || [],
+            hasNegativeMarking,
+            maxNegativeMark,
+            serverTime: now
+          });
+        }
+
+        entry.admitted = true;
       }
     }
 
@@ -1216,22 +1331,78 @@ exports.updateCodingMarks = async (req, res) => {
 };
 
 exports.toggleLocalIdeAccess = async (req, res) => {
+  return res.status(403).json({
+    success: false,
+    allowLocalIdeSwitch: false,
+    message: "Local IDE switching is disabled. Paper Code assessments operate in secure question-paper sharing mode only.",
+  });
+};
+
+exports.closeAllCodingPapers = async (req, res) => {
   try {
-    const { examCode, email } = req.params;
-    const { allowLocalIdeSwitch } = req.body;
-    const key = `${examCode.toUpperCase()}-${email.toLowerCase()}`;
+    const cleanCode = (req.params.examCode || "").toUpperCase().trim();
+    const exam = await Exam.findOne({ examCode: cleanCode });
+    if (!exam) return res.status(404).json({ message: "Exam not found" });
 
-    if (!activeCandidates[key]) {
-      activeCandidates[key] = { name: "Candidate", timestamp: Date.now() };
+    const totalPaperMarks = exam.questionSets?.[0]?.paperMaxMarks || 50;
+    const totalExecMarks = exam.questionSets?.[0]?.executionMaxMarks || 50;
+    const maxMarks = totalPaperMarks + totalExecMarks;
+
+    const collectionName = `${cleanCode}_results`;
+    const DynamicResult =
+      mongoose.models[collectionName] ||
+      mongoose.model(collectionName, Result.schema, collectionName);
+
+    const prefix = `${cleanCode}-`;
+    let closedCount = 0;
+
+    for (const key of Object.keys(activeCandidates)) {
+      if (!key.startsWith(prefix)) continue;
+      const candData = activeCandidates[key];
+      if (!candData || candData.codingPhase === "completed") continue;
+
+      const email = key.slice(prefix.length).toLowerCase();
+      const paperScore = candData.paperLogicMarks || 0;
+      const execScore = candData.executionOutputMarks || 0;
+      const finalScore = paperScore + execScore;
+
+      await DynamicResult.findOneAndUpdate(
+        { studentEmail: email },
+        {
+          examCode: cleanCode,
+          studentName: candData.name || "Candidate",
+          studentEmail: email,
+          assessmentType: "coding_hybrid",
+          assignedSet: candData.assignedSet || "Set A",
+          paperLogicMarks: paperScore,
+          executionOutputMarks: execScore,
+          totalCodingScore: finalScore,
+          score: finalScore,
+          positiveMarks: finalScore,
+          negativeMarks: 0,
+          totalMarks: maxMarks,
+          codingPhase: "completed",
+          allowLocalIdeSwitch: false,
+          tabSwitchCount: candData.tabSwitchCount || 0,
+          fullScreenExitCount: candData.fullScreenExitCount || 0,
+          faceWarningCount: candData.faceWarningCount || 0,
+          noiseWarningCount: candData.noiseWarningCount || 0,
+          internetIssueCount: candData.internetIssueCount || 0,
+          screenShareViolationCount: candData.screenShareViolationCount || 0,
+          submittedAt: new Date(),
+        },
+        { upsert: true, new: true }
+      );
+
+      activeCandidates[key].codingPhase = "completed";
+      activeCandidates[key].allowLocalIdeSwitch = false;
+      closedCount++;
     }
-
-    activeCandidates[key].allowLocalIdeSwitch = !!allowLocalIdeSwitch;
-    activeCandidates[key].codingPhase = allowLocalIdeSwitch ? "ide_unlocked" : "paper_writing";
 
     res.json({
       success: true,
-      allowLocalIdeSwitch: activeCandidates[key].allowLocalIdeSwitch,
-      codingPhase: activeCandidates[key].codingPhase
+      closedCount,
+      message: `Closed ${closedCount} active question paper session(s).`,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1376,9 +1547,16 @@ exports.resetStudentAttempt = async (req, res) => {
       studentEmail: studentEmail.toLowerCase().trim() 
     });
 
-    // Also clear from active submissions lock if present
+    // Also clear from active submissions lock, termination map, and lobby admission state
+    const cleanEmail = studentEmail.toLowerCase().trim();
     const lockKey = `${examCode}_${studentEmail}`;
+    const upperLockKey = `${examCode.toUpperCase()}_${cleanEmail}`;
+    const candKey = `${examCode.toUpperCase()}-${cleanEmail}`;
     activeSubmissions.delete(lockKey);
+    activeSubmissions.delete(upperLockKey);
+    delete terminatedStudents[candKey];
+    delete activeCandidates[candKey];
+    lobbyAdmissions.delete(`${examCode.toUpperCase()}:${cleanEmail}`);
 
     res.json({ 
       message: `Submission for ${studentEmail} has been removed. The student can now re-attempt the exam.`,
@@ -1572,144 +1750,33 @@ exports.getStudentReports = async (req, res) => {
     }
 
     const cleanEmail = email.toLowerCase().trim();
-    const exams = await Exam.find({});
-    const studentReports = [];
+    const emailRegex = new RegExp(`^${cleanEmail.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, "i");
+    const examSummaries = await Exam.find({}, { questions: 0, questionSets: 0 }).lean();
 
-    for (const exam of exams) {
+    const matchedEntries = (await Promise.all(examSummaries.map(async (exam) => {
       const collectionName = `${exam.examCode}_results`;
       const resultCollection = mongoose.connection.collection(collectionName);
-      
       const resultDoc = await resultCollection.findOne({
-        studentEmail: { $regex: new RegExp(`^${cleanEmail.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, "i") }
+        studentEmail: { $regex: emailRegex }
       });
+      return resultDoc ? { exam, resultDoc } : null;
+    }))).filter(Boolean);
 
-      if (resultDoc) {
-        if (!exam.isResultReleased) {
-          studentReports.push({
-            examId: exam._id,
-            examCode: exam.examCode,
-            examTitle: exam.title,
-            assessmentType: exam.assessmentType || "standard",
-            duration: exam.duration,
-            startTime: exam.startTime,
-            endTime: exam.endTime,
-            isResultReleased: false,
-            statusMessage: "Results pending examiner release",
-            score: null
-          });
-          continue;
-        }
+    const releasedExamIds = matchedEntries
+      .filter((m) => m.exam.isResultReleased)
+      .map((m) => m.exam._id);
 
-        // Build detailed question analysis
-        const questionAnalysis = [];
+    const fullReleasedMap = new Map();
+    if (releasedExamIds.length > 0) {
+      const fullExams = await Exam.find({ _id: { $in: releasedExamIds } }).lean();
+      fullExams.forEach((fe) => fullReleasedMap.set(fe._id.toString(), fe));
+    }
 
-        // 1. Standard / Paper questions
-        (exam.questions || []).forEach((q) => {
-          const ansObj = (resultDoc.answers || []).find(
-            (a) => a.questionId && a.questionId.toString() === q._id.toString()
-          );
+    const perExamReports = matchedEntries.map(({ exam: summaryExam, resultDoc }) => {
+      const exam = fullReleasedMap.get(summaryExam._id.toString()) || summaryExam;
 
-          const studentSelected = ansObj ? (ansObj.selectedOption || "") : "";
-          const timeSpent = ansObj ? (ansObj.timeSpent || 0) : 0;
-          const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
-          const correctVal = q.correctAnswer || "";
-          const questionMarks = q.marks || 1;
-
-          let isCorrect = false;
-          let isPartial = false;
-
-          if (studentSelected) {
-            if (qType === "MCQ") {
-              const selected = studentSelected.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
-              const correct = correctVal.split(",").map(c => c.trim().toUpperCase()).filter(Boolean);
-              isCorrect = selected.length === 1 && selected[0] === correct[0];
-            } else if (qType === "MSQ") {
-              const selected = studentSelected.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
-              const correct = correctVal.split(",").map(c => c.trim().toUpperCase()).filter(Boolean);
-              const hasIncorrect = selected.some(opt => !correct.includes(opt));
-              if (!hasIncorrect) {
-                if (selected.length === correct.length) isCorrect = true;
-                else if (selected.length > 0) isPartial = true;
-              }
-            } else if (qType === "FIB" || qType === "NUM" || qType === "DES" || qType === "CODING") {
-              isCorrect = studentSelected.trim().toLowerCase() === correctVal.trim().toLowerCase();
-            }
-          }
-
-          questionAnalysis.push({
-            questionId: q._id,
-            section: q.section || "General",
-            questionText: q.question,
-            options: q.options || {},
-            codeSnippet: q.codeSnippet || "",
-            imageUrl: q.imageUrl || "",
-            explanation: q.explanation || "",
-            questionType: qType,
-            correctAnswer: correctVal,
-            studentAnswer: studentSelected,
-            marks: questionMarks,
-            negativeMarks: q.negativeMarks || 0,
-            isCorrect,
-            isPartial,
-            timeSpent
-          });
-        });
-
-        // 2. Question Sets (Coding Assessment & Coding Hybrid)
-        if (exam.questionSets && Array.isArray(exam.questionSets) && exam.questionSets.length > 0) {
-          exam.questionSets.forEach((set, sIdx) => {
-            const setName = set.setName || `Set ${String.fromCharCode(65 + sIdx)}`;
-            
-            // If candidate has an assigned set, prioritize assigned set or show all sets
-            const matchesAssigned = !resultDoc.assignedSet || resultDoc.assignedSet === setName;
-            
-            if (matchesAssigned) {
-              if (set.problems && Array.isArray(set.problems) && set.problems.length > 0) {
-                set.problems.forEach((prob, pIdx) => {
-                  const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
-                  questionAnalysis.push({
-                    questionId: `${set._id || sIdx}_prob_${pIdx}`,
-                    section: `${setName} - Coding`,
-                    questionText: `${prob.title || 'Problem ' + (pIdx + 1)}: ${prob.problemStatement || set.problemStatement || set.instructions || 'Hands-on Coding Assessment'}`,
-                    options: {},
-                    codeSnippet: set.codeTemplate || "",
-                    imageUrl: "",
-                    explanation: `Sample Input/Output:\n${prob.sampleInputOutput || set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${prob.instructions || set.instructions || 'N/A'}`,
-                    questionType: "CODING",
-                    correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
-                    studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
-                    marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
-                    negativeMarks: 0,
-                    isCorrect,
-                    isPartial: false,
-                    timeSpent: 0
-                  });
-                });
-              } else {
-                const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
-                questionAnalysis.push({
-                  questionId: set._id || `set_${sIdx}`,
-                  section: `${setName} - Coding`,
-                  questionText: set.problemStatement || set.instructions || `Hands-on Coding Assessment (${setName})`,
-                  options: {},
-                  codeSnippet: set.codeTemplate || "",
-                  imageUrl: "",
-                  explanation: `Sample Input/Output:\n${set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${set.instructions || 'N/A'}`,
-                  questionType: "CODING",
-                  correctAnswer: set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
-                  studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
-                  marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
-                  negativeMarks: 0,
-                  isCorrect,
-                  isPartial: false,
-                  timeSpent: 0
-                });
-              }
-            }
-          });
-        }
-
-        studentReports.push({
+      if (!exam.isResultReleased) {
+        return {
           examId: exam._id,
           examCode: exam.examCode,
           examTitle: exam.title,
@@ -1717,32 +1784,250 @@ exports.getStudentReports = async (req, res) => {
           duration: exam.duration,
           startTime: exam.startTime,
           endTime: exam.endTime,
-          questionSets: exam.questionSets || [],
+          isResultReleased: false,
+          statusMessage: "Results pending examiner release",
+          score: null
+        };
+      }
+
+      // Build detailed question analysis
+      const questionAnalysis = [];
+
+      // 1. Standard / Paper questions
+      (exam.questions || []).forEach((q) => {
+        const ansObj = (resultDoc.answers || []).find(
+          (a) => a.questionId && a.questionId.toString() === q._id.toString()
+        );
+
+        const studentSelected = ansObj ? (ansObj.selectedOption || "") : "";
+        const timeSpent = ansObj ? (ansObj.timeSpent || 0) : 0;
+        const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
+        const correctVal = q.correctAnswer || "";
+        const questionMarks = q.marks || 1;
+
+        let isCorrect = false;
+        let isPartial = false;
+
+        if (studentSelected) {
+          if (qType === "MCQ") {
+            const selected = studentSelected.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+            const correct = correctVal.split(",").map(c => c.trim().toUpperCase()).filter(Boolean);
+            isCorrect = selected.length === 1 && selected[0] === correct[0];
+          } else if (qType === "MSQ") {
+            const selected = studentSelected.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+            const correct = correctVal.split(",").map(c => c.trim().toUpperCase()).filter(Boolean);
+            const hasIncorrect = selected.some(opt => !correct.includes(opt));
+            if (!hasIncorrect) {
+              if (selected.length === correct.length) isCorrect = true;
+              else if (selected.length > 0) isPartial = true;
+            }
+          } else if (qType === "FIB" || qType === "NUM" || qType === "DES" || qType === "CODING") {
+            isCorrect = studentSelected.trim().toLowerCase() === correctVal.trim().toLowerCase();
+          }
+        }
+
+        questionAnalysis.push({
+          questionId: q._id,
+          section: q.section || "General",
+          questionText: q.question,
+          options: q.options || {},
+          codeSnippet: q.codeSnippet || "",
+          imageUrl: q.imageUrl || "",
+          explanation: q.explanation || "",
+          questionType: qType,
+          correctAnswer: correctVal,
+          studentAnswer: studentSelected,
+          marks: questionMarks,
+          negativeMarks: q.negativeMarks || 0,
+          isCorrect,
+          isPartial,
+          timeSpent
+        });
+      });
+
+      // 2. Question Sets (Coding Assessment & Coding Hybrid)
+      if (exam.questionSets && Array.isArray(exam.questionSets) && exam.questionSets.length > 0) {
+        exam.questionSets.forEach((set, sIdx) => {
+          const setName = set.setName || `Set ${String.fromCharCode(65 + sIdx)}`;
           
-          // Result metrics
-          score: resultDoc.score || 0,
-          positiveMarks: resultDoc.positiveMarks || 0,
-          negativeMarks: resultDoc.negativeMarks || 0,
-          totalMarks: resultDoc.totalMarks || 100,
-          paperLogicMarks: resultDoc.paperLogicMarks || 0,
-          executionOutputMarks: resultDoc.executionOutputMarks || 0,
-          assignedSet: resultDoc.assignedSet || "",
-          allowLocalIdeSwitch: resultDoc.allowLocalIdeSwitch || false,
-          codingPhase: resultDoc.codingPhase || "not_started",
-          terminated: resultDoc.terminated || false,
-          submittedAt: resultDoc.submittedAt,
-
-          // Anti-cheating Telemetry
-          tabSwitchCount: resultDoc.tabSwitchCount || 0,
-          faceWarningCount: resultDoc.faceWarningCount || 0,
-          noiseWarningCount: resultDoc.noiseWarningCount || 0,
-          fullScreenExitCount: resultDoc.fullScreenExitCount || 0,
-          internetIssueCount: resultDoc.internetIssueCount || 0,
-
-          // Detailed questions analysis
-          questionAnalysis
+          // If candidate has an assigned set, prioritize assigned set or show all sets
+          const matchesAssigned = !resultDoc.assignedSet || resultDoc.assignedSet === setName;
+          
+          if (matchesAssigned) {
+            if (set.problems && Array.isArray(set.problems) && set.problems.length > 0) {
+              set.problems.forEach((prob, pIdx) => {
+                const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
+                questionAnalysis.push({
+                  questionId: `${set._id || sIdx}_prob_${pIdx}`,
+                  section: `${setName} - Coding`,
+                  questionText: `${prob.title || 'Problem ' + (pIdx + 1)}: ${prob.problemStatement || set.problemStatement || set.instructions || 'Hands-on Coding Assessment'}`,
+                  options: {},
+                  codeSnippet: set.codeTemplate || "",
+                  imageUrl: "",
+                  explanation: `Sample Input/Output:\n${prob.sampleInputOutput || set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${prob.instructions || set.instructions || 'N/A'}`,
+                  questionType: "CODING",
+                  correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
+                  studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
+                  marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
+                  negativeMarks: 0,
+                  isCorrect,
+                  isPartial: false,
+                  timeSpent: 0
+                });
+              });
+            } else {
+              const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
+              questionAnalysis.push({
+                questionId: set._id || `set_${sIdx}`,
+                section: `${setName} - Coding`,
+                questionText: set.problemStatement || set.instructions || `Hands-on Coding Assessment (${setName})`,
+                options: {},
+                codeSnippet: set.codeTemplate || "",
+                imageUrl: "",
+                explanation: `Sample Input/Output:\n${set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${set.instructions || 'N/A'}`,
+                questionType: "CODING",
+                correctAnswer: set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
+                studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
+                marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
+                negativeMarks: 0,
+                isCorrect,
+                isPartial: false,
+                timeSpent: 0
+              });
+            }
+          }
         });
       }
+
+      return {
+        examId: exam._id,
+        examCode: exam.examCode,
+        examTitle: exam.title,
+        assessmentType: exam.assessmentType || "standard",
+        duration: exam.duration,
+        startTime: exam.startTime,
+        endTime: exam.endTime,
+        questionSets: exam.questionSets || [],
+        
+        // Result metrics
+        score: resultDoc.score || 0,
+        positiveMarks: resultDoc.positiveMarks || 0,
+        negativeMarks: resultDoc.negativeMarks || 0,
+        totalMarks: resultDoc.totalMarks || 100,
+        paperLogicMarks: resultDoc.paperLogicMarks || 0,
+        executionOutputMarks: resultDoc.executionOutputMarks || 0,
+        assignedSet: resultDoc.assignedSet || "",
+        allowLocalIdeSwitch: resultDoc.allowLocalIdeSwitch || false,
+        codingPhase: resultDoc.codingPhase || "not_started",
+        terminated: resultDoc.terminated || false,
+        submittedAt: resultDoc.submittedAt,
+
+        // Anti-cheating Telemetry
+        tabSwitchCount: resultDoc.tabSwitchCount || 0,
+        faceWarningCount: resultDoc.faceWarningCount || 0,
+        noiseWarningCount: resultDoc.noiseWarningCount || 0,
+        fullScreenExitCount: resultDoc.fullScreenExitCount || 0,
+        internetIssueCount: resultDoc.internetIssueCount || 0,
+
+        // Detailed questions analysis
+        questionAnalysis
+      };
+    });
+
+    const studentReports = perExamReports.filter(Boolean);
+
+    // Also include completed Corporate Coding Assessments (online_coding) for this student
+    try {
+      const CandidateCodingAttempt = require("../models/CandidateCodingAttempt");
+      const CodingExam = require("../models/CodingExam");
+      const CodingQuestion = require("../models/CodingQuestion");
+      const CodingSubmission = require("../models/CodingSubmission");
+
+      const codingAttempts = await CandidateCodingAttempt.find({
+        candidateEmail: { $regex: emailRegex },
+        status: { $in: ["submitted", "expired", "terminated"] },
+      })
+        .sort({ submittedAt: -1, updatedAt: -1 })
+        .lean();
+
+      if (codingAttempts.length > 0) {
+        const cExamIds = codingAttempts.map((a) => a.examId);
+        const [cExams, cSubs] = await Promise.all([
+          CodingExam.find({ _id: { $in: cExamIds } }).lean(),
+          CodingSubmission.find({ attemptId: { $in: codingAttempts.map((a) => a._id) }, submissionType: "submit" })
+            .sort({ submittedAt: -1 })
+            .lean(),
+        ]);
+
+        const cExamMap = new Map(cExams.map((e) => [e._id.toString(), e]));
+        const allQIds = new Set();
+        cExams.forEach((e) => (e.questionIds || []).forEach((qId) => allQIds.add(qId.toString())));
+        const cQuestions = allQIds.size > 0
+          ? await CodingQuestion.find({
+              $or: [{ _id: { $in: Array.from(allQIds) } }, { examId: { $in: cExamIds } }],
+            }).lean()
+          : [];
+        const cQMap = new Map(cQuestions.map((q) => [q._id.toString(), q]));
+
+        for (const att of codingAttempts) {
+          const ce = cExamMap.get(att.examId.toString());
+          if (!ce) continue;
+
+          const attSubs = cSubs.filter((s) => s.attemptId.toString() === att._id.toString());
+          const qAnalysis = (ce.questionIds || []).map((qId, idx) => {
+            const qDoc = cQMap.get(qId.toString());
+            const qSubs = attSubs.filter((s) => s.questionId.toString() === qId.toString());
+            const bestSub = qSubs.reduce((best, cur) => (!best || (cur.score || 0) > (best.score || 0) ? cur : best), null);
+            const maxQMarks = qDoc?.maxMarks || 100;
+            const scored = bestSub?.score || 0;
+
+            return {
+              questionId: qId,
+              section: "Online Coding",
+              questionText: qDoc?.title ? `${qDoc.title}\n${(qDoc.problemStatement || "").slice(0, 260)}` : `Coding Question #${idx + 1}`,
+              options: {},
+              codeSnippet: bestSub?.sourceCode || "",
+              imageUrl: "",
+              explanation: bestSub
+                ? `Verdict: ${bestSub.verdict || "Evaluated"} • Passed: ${bestSub.passedTestCases ?? 0}/${bestSub.totalTestCases ?? 0} test cases • Execution: ${bestSub.executionTimeMs ?? 0}ms`
+                : "No submission recorded for this question.",
+              questionType: "CODING",
+              correctAnswer: `${maxQMarks} Marks`,
+              studentAnswer: bestSub ? `${bestSub.verdict || "Submitted"} (${scored}/${maxQMarks})` : "Not Attempted",
+              marks: maxQMarks,
+              negativeMarks: 0,
+              isCorrect: bestSub?.verdict === "AC" || (maxQMarks > 0 && scored >= maxQMarks),
+              isPartial: scored > 0 && scored < maxQMarks,
+              timeSpent: 0,
+            };
+          });
+
+          studentReports.push({
+            examId: ce._id,
+            examCode: ce.examCode,
+            examTitle: ce.title,
+            assessmentType: "online_coding",
+            duration: ce.durationMinutes,
+            startTime: ce.startTime,
+            endTime: ce.endTime,
+            isResultReleased: true,
+            score: att.totalScore || 0,
+            positiveMarks: att.totalScore || 0,
+            negativeMarks: 0,
+            totalMarks: att.maxScore || ce.totalMarks || 100,
+            terminated: att.isTerminated || att.status === "terminated",
+            submittedAt: att.submittedAt || att.updatedAt,
+            tabSwitchCount: att.tabSwitchCount || 0,
+            faceWarningCount: 0,
+            noiseWarningCount: 0,
+            fullScreenExitCount: att.fullscreenExitCount || 0,
+            internetIssueCount: 0,
+            questionAnalysis: qAnalysis,
+          });
+        }
+      }
+    } catch (codingRepErr) {
+      console.warn("Coding reports lookup skipped:", codingRepErr.message);
     }
 
     res.json({
@@ -2274,6 +2559,8 @@ function compareOutputValues(actual, expected) {
     res.status(500).json({ error: error.message });
   }
 };
+
+exports.activeCandidates = activeCandidates;
 
 
 

@@ -1,0 +1,465 @@
+const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const { compareOutputs } = require("./outputComparator");
+
+const MAX_OUTPUT_BYTES = 512 * 1024; // 512 KB cap to prevent output flooding
+const SANDBOX_ENV = {
+  PATH: process.env.PATH || "/usr/bin:/bin:/usr/local/bin",
+  LANG: "en_US.UTF-8",
+};
+
+function spawnIsolated(cmd, args, { cwd, stdin = "", timeoutMs = 5000 } = {}) {
+  return new Promise((resolve) => {
+    const startNs = process.hrtime.bigint();
+    let stdout = "";
+    let stderr = "";
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let outputTruncated = false;
+    let timedOut = false;
+    let settled = false;
+
+    const child = spawn(cmd, args, {
+      cwd,
+      env: SANDBOX_ENV,
+      detached: true, // own process group so timeouts kill all descendants
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const killProcessGroup = () => {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessGroup();
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => {
+      if (stdoutBytes < MAX_OUTPUT_BYTES) {
+        const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stdout += slice.toString("utf8");
+        stdoutBytes += slice.length;
+        if (chunk.length > remaining) outputTruncated = true;
+      } else {
+        outputTruncated = true;
+        killProcessGroup();
+      }
+    });
+
+    child.stderr.on("data", (chunk) => {
+      if (stderrBytes < MAX_OUTPUT_BYTES) {
+        const remaining = MAX_OUTPUT_BYTES - stderrBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stderr += slice.toString("utf8");
+        stderrBytes += slice.length;
+      }
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      resolve({
+        exitCode: 1,
+        signal: null,
+        stdout,
+        stderr: err.message,
+        timedOut: false,
+        outputTruncated,
+        elapsedMs: Math.round(elapsedMs),
+      });
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      resolve({
+        exitCode: code ?? (timedOut ? 124 : 1),
+        signal,
+        stdout,
+        stderr,
+        timedOut,
+        outputTruncated,
+        elapsedMs: Math.round(elapsedMs),
+      });
+    });
+
+    if (child.stdin) {
+      child.stdin.on("error", () => {}); // prevent EPIPE crash if process exits before consuming stdin
+      if (stdin !== undefined && stdin !== null && String(stdin).length > 0) {
+        child.stdin.write(String(stdin));
+      }
+      child.stdin.end();
+    }
+  });
+}
+
+function detectJavaClassName(sourceCode) {
+  const publicMatch = sourceCode.match(/\bpublic\s+(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+  if (publicMatch) return publicMatch[1];
+
+  const mainClassMatch = sourceCode.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[\s\S]*?public\s+static\s+void\s+main\s*\(/);
+  if (mainClassMatch) return mainClassMatch[1];
+
+  return "Main";
+}
+
+function parseTimeMemoryStats(rawStderr) {
+  let memoryKb = 0;
+  let cleanedStderr = rawStderr || "";
+
+  if (process.platform === "darwin") {
+    const rssMatch = cleanedStderr.match(/^\s*(\d+)\s+maximum resident set size/m);
+    if (rssMatch) {
+      memoryKb = Math.round(Number(rssMatch[1]) / 1024);
+    }
+    // Strip macOS `/usr/bin/time -l` footer starting at `<time> real ... user ... sys`
+    cleanedStderr = cleanedStderr.replace(/\n?\s*[\d.]+\s+real\s+[\d.]+\s+user\s+[\d.]+\s+sys[\s\S]*$/m, "");
+  } else if (process.platform === "linux") {
+    const rssMatch = cleanedStderr.match(/Maximum resident set size \(kbytes\):\s*(\d+)/);
+    if (rssMatch) {
+      memoryKb = Number(rssMatch[1]);
+    }
+    cleanedStderr = cleanedStderr.replace(/\n?\s*Command being timed:[\s\S]*$/m, "");
+  }
+
+  return { memoryKb, cleanedStderr: cleanedStderr.trimEnd() };
+}
+
+class IsolatedJavaRunner {
+  async compileAndRunJava({ sourceCode, stdin = "", timeLimitMs = 3000, memoryLimitMb = 256 }) {
+    const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep_java_"));
+
+    try {
+      const className = detectJavaClassName(sourceCode);
+      const sourceFile = path.join(sandboxDir, `${className}.java`);
+      fs.writeFileSync(sourceFile, sourceCode, "utf8");
+
+      // 1. Compile in isolated sandbox dir
+      const compileRes = await spawnIsolated(
+        "javac",
+        ["-encoding", "UTF-8", "-J-Xmx256m", sourceFile],
+        { cwd: sandboxDir, timeoutMs: 12000 }
+      );
+
+      if (compileRes.timedOut) {
+        return {
+          provider: "local_sandbox",
+          verdict: "CE",
+          statusDescription: "Compilation Timed Out",
+          stdout: "",
+          stderr: "",
+          compileOutput: "Compilation exceeded the 12s limit.",
+          executionTimeMs: compileRes.elapsedMs,
+          memoryKb: 0,
+          exitCode: compileRes.exitCode,
+          timedOut: false,
+        };
+      }
+
+      if (compileRes.exitCode !== 0) {
+        return {
+          provider: "local_sandbox",
+          verdict: "CE",
+          statusDescription: "Compilation Error",
+          stdout: "",
+          stderr: "",
+          compileOutput: (compileRes.stderr || compileRes.stdout || "javac exited with error").trim(),
+          executionTimeMs: compileRes.elapsedMs,
+          memoryKb: 0,
+          exitCode: compileRes.exitCode,
+          timedOut: false,
+        };
+      }
+
+      // 2. Execute compiled bytecode in isolated JVM child process with memory & CPU limits
+      const safeMemMb = Math.max(32, Math.min(512, Number(memoryLimitMb) || 256));
+      const safeTimeoutMs = Math.max(500, Math.min(15000, Number(timeLimitMs) || 3000));
+
+      const javaArgs = [
+        "-Xms16m",
+        `-Xmx${safeMemMb}m`,
+        "-XX:+ExitOnOutOfMemoryError",
+        "-Djava.awt.headless=true",
+        "-cp",
+        sandboxDir,
+        className,
+      ];
+
+      const hasTimeCmd = fs.existsSync("/usr/bin/time");
+      let execCmd = "java";
+      let execArgs = javaArgs;
+      if (hasTimeCmd && process.platform === "darwin") {
+        execCmd = "/usr/bin/time";
+        execArgs = ["-l", "java", ...javaArgs];
+      } else if (hasTimeCmd && process.platform === "linux") {
+        execCmd = "/usr/bin/time";
+        execArgs = ["-v", "java", ...javaArgs];
+      }
+
+      const runRes = await spawnIsolated(execCmd, execArgs, {
+        cwd: sandboxDir,
+        stdin,
+        timeoutMs: safeTimeoutMs,
+      });
+
+      const { memoryKb, cleanedStderr } = parseTimeMemoryStats(runRes.stderr);
+
+      if (runRes.timedOut) {
+        return {
+          provider: "local_sandbox",
+          verdict: "TLE",
+          statusDescription: "Time Limit Exceeded",
+          stdout: runRes.stdout,
+          stderr: `Execution timed out after ${safeTimeoutMs} ms (possible infinite loop).`,
+          compileOutput: "",
+          executionTimeMs: runRes.elapsedMs,
+          memoryKb,
+          exitCode: runRes.exitCode,
+          timedOut: true,
+        };
+      }
+
+      if (runRes.outputTruncated) {
+        return {
+          provider: "local_sandbox",
+          verdict: "RE",
+          statusDescription: "Output Limit Exceeded",
+          stdout: runRes.stdout,
+          stderr: "Output exceeded 512 KB limit and was terminated.",
+          compileOutput: "",
+          executionTimeMs: runRes.elapsedMs,
+          memoryKb,
+          exitCode: 1,
+          timedOut: false,
+        };
+      }
+
+      const isOom = cleanedStderr.includes("OutOfMemoryError");
+      if (isOom) {
+        return {
+          provider: "local_sandbox",
+          verdict: "MLE",
+          statusDescription: "Memory Limit Exceeded",
+          stdout: runRes.stdout,
+          stderr: cleanedStderr,
+          compileOutput: "",
+          executionTimeMs: runRes.elapsedMs,
+          memoryKb,
+          exitCode: runRes.exitCode,
+          timedOut: false,
+        };
+      }
+
+      if (runRes.exitCode !== 0) {
+        return {
+          provider: "local_sandbox",
+          verdict: "RE",
+          statusDescription: "Runtime Error",
+          stdout: runRes.stdout,
+          stderr: cleanedStderr || `Process exited with code ${runRes.exitCode}`,
+          compileOutput: "",
+          executionTimeMs: runRes.elapsedMs,
+          memoryKb,
+          exitCode: runRes.exitCode,
+          timedOut: false,
+        };
+      }
+
+      return {
+        provider: "local_sandbox",
+        verdict: "OK",
+        statusDescription: "Accepted / Executed",
+        stdout: runRes.stdout,
+        stderr: cleanedStderr,
+        compileOutput: "",
+        executionTimeMs: runRes.elapsedMs,
+        memoryKb,
+        exitCode: 0,
+        timedOut: false,
+      };
+    } finally {
+      try {
+        fs.rmSync(sandboxDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  async compileAndRunTestCases({ sourceCode, testCases = [], timeLimitMs = 3000, memoryLimitMb = 256, comparisonConfig = {} }) {
+    const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep_java_batch_"));
+
+    try {
+      const className = detectJavaClassName(sourceCode);
+      const sourceFile = path.join(sandboxDir, `${className}.java`);
+      fs.writeFileSync(sourceFile, sourceCode, "utf8");
+
+      const compileRes = await spawnIsolated(
+        "javac",
+        ["-encoding", "UTF-8", "-J-Xmx256m", sourceFile],
+        { cwd: sandboxDir, timeoutMs: 12000 }
+      );
+
+      if (compileRes.stderr && compileRes.stderr.includes("ENOENT")) {
+        return {
+          provider: "local_sandbox",
+          verdict: "IE",
+          compileOutput: "Java compiler (javac) is unavailable on the execution host.",
+          executionTimeMs: compileRes.elapsedMs,
+          memoryKb: 0,
+          results: testCases.map((tc) => ({
+            testCaseId: tc._id,
+            isHidden: Boolean(tc.isHidden || tc.visibility === "hidden"),
+            status: "IE",
+            passed: false,
+            actualOutput: "",
+            errorOutput: "Internal compiler error",
+            executionTimeMs: 0,
+            memoryKb: 0,
+            weightage: Number(tc.weightage ?? 10),
+          })),
+        };
+      }
+
+      if (compileRes.timedOut || compileRes.exitCode !== 0) {
+        const compileErr = compileRes.timedOut
+          ? "Compilation exceeded the 12s limit."
+          : (compileRes.stderr || compileRes.stdout || "javac exited with error").trim();
+        return {
+          provider: "local_sandbox",
+          verdict: "CE",
+          compileOutput: compileErr,
+          executionTimeMs: compileRes.elapsedMs,
+          memoryKb: 0,
+          results: testCases.map((tc) => ({
+            testCaseId: tc._id,
+            isHidden: Boolean(tc.isHidden || tc.visibility === "hidden"),
+            status: "CE",
+            passed: false,
+            actualOutput: "",
+            errorOutput: compileErr,
+            executionTimeMs: 0,
+            memoryKb: 0,
+            weightage: Number(tc.weightage ?? 10),
+          })),
+        };
+      }
+
+      const safeMemMb = Math.max(32, Math.min(512, Number(memoryLimitMb) || 256));
+      const hasTimeCmd = fs.existsSync("/usr/bin/time");
+      const javaArgs = [
+        "-Xms16m",
+        `-Xmx${safeMemMb}m`,
+        "-XX:+ExitOnOutOfMemoryError",
+        "-Djava.awt.headless=true",
+        "-cp",
+        sandboxDir,
+        className,
+      ];
+
+      let execCmd = "java";
+      let execArgs = javaArgs;
+      if (hasTimeCmd && process.platform === "darwin") {
+        execCmd = "/usr/bin/time";
+        execArgs = ["-l", "java", ...javaArgs];
+      } else if (hasTimeCmd && process.platform === "linux") {
+        execCmd = "/usr/bin/time";
+        execArgs = ["-v", "java", ...javaArgs];
+      }
+
+      const caseResults = [];
+      let totalTimeMs = 0;
+      let peakMemoryKb = 0;
+      let hasTLE = false;
+      let hasMLE = false;
+      let hasRE = false;
+      let allPassed = true;
+
+      for (const tc of testCases) {
+        const tcTimeout = Math.max(500, Math.min(15000, Number(tc.timeLimitMs || timeLimitMs) || 3000));
+        const runRes = await spawnIsolated(execCmd, execArgs, {
+          cwd: sandboxDir,
+          stdin: tc.input || "",
+          timeoutMs: tcTimeout,
+        });
+
+        const { memoryKb, cleanedStderr } = parseTimeMemoryStats(runRes.stderr);
+        totalTimeMs += runRes.elapsedMs;
+        if (memoryKb > peakMemoryKb) peakMemoryKb = memoryKb;
+
+        const isHidden = Boolean(tc.isHidden || tc.visibility === "hidden");
+        let status = "FAILED";
+        let passed = false;
+        let errorOutput = cleanedStderr;
+
+        if (runRes.timedOut) {
+          status = "TLE";
+          hasTLE = true;
+          allPassed = false;
+          errorOutput = `Execution timed out after ${tcTimeout} ms.`;
+        } else if (runRes.outputTruncated) {
+          status = "RE";
+          hasRE = true;
+          allPassed = false;
+          errorOutput = "Output exceeded 512 KB limit.";
+        } else if (cleanedStderr.includes("OutOfMemoryError")) {
+          status = "MLE";
+          hasMLE = true;
+          allPassed = false;
+        } else if (runRes.exitCode !== 0) {
+          status = "RE";
+          hasRE = true;
+          allPassed = false;
+          errorOutput = cleanedStderr || `Process exited with code ${runRes.exitCode}`;
+        } else if (compareOutputs(runRes.stdout, tc.expectedOutput, comparisonConfig)) {
+          status = "PASSED";
+          passed = true;
+        } else {
+          status = "FAILED";
+          allPassed = false;
+        }
+
+        caseResults.push({
+          testCaseId: tc._id,
+          isHidden,
+          status,
+          passed,
+          actualOutput: (runRes.stdout || "").trimEnd(),
+          errorOutput,
+          executionTimeMs: runRes.elapsedMs,
+          memoryKb,
+          weightage: Number(tc.weightage ?? 10),
+        });
+      }
+
+      const verdict = allPassed ? "AC" : hasTLE ? "TLE" : hasMLE ? "MLE" : hasRE ? "RE" : "WA";
+
+      return {
+        provider: "local_sandbox",
+        verdict,
+        compileOutput: "",
+        executionTimeMs: totalTimeMs,
+        memoryKb: peakMemoryKb,
+        results: caseResults,
+      };
+    } finally {
+      try {
+        fs.rmSync(sandboxDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+module.exports = new IsolatedJavaRunner();

@@ -1,2 +1,6 @@
 .env
+.env.*
+!.env.example
+.env copy
 node_modules
+uploads/

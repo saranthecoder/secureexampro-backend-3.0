@@ -1,7 +1,72 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const BackendServer = require('../models/BackendServer');
 const TrafficConfig = require('../models/TrafficConfig');
+const Exam = require('../models/Exam');
+
+let activeCandidatesMap = {};
+try {
+  const { activeCandidates } = require('../controller/examController');
+  activeCandidatesMap = activeCandidates;
+} catch (e) {
+  activeCandidatesMap = {};
+}
+
+function computeEffectiveMaxCapacity(config, activeServersCount) {
+  const safeCount = Math.max(1, activeServersCount || 1);
+  return (config?.maxCapacity && config.maxCapacity !== 50)
+    ? config.maxCapacity
+    : (safeCount * 50);
+}
+
+async function getLiveCandidateCount() {
+  const now = Date.now();
+  const activeEmails = new Set();
+
+  // 1. Count live candidate heartbeats in memory (active within last 60s)
+  if (activeCandidatesMap && typeof activeCandidatesMap === 'object') {
+    for (const key in activeCandidatesMap) {
+      const c = activeCandidatesMap[key];
+      if (c && c.timestamp && (now - c.timestamp < 60000)) {
+        const parts = key.split('-');
+        const email = parts.length > 1 ? parts.slice(1).join('-') : key;
+        activeEmails.add(email.toLowerCase().trim());
+      }
+    }
+  }
+
+  // 2. Query only currently-active exams' dynamic result collections if memory count is 0
+  if (activeEmails.size === 0 && mongoose.connection && mongoose.connection.readyState === 1) {
+    try {
+      const nowDate = new Date(now);
+      const fifteenMinsAgo = new Date(now - 15 * 60 * 1000);
+      const liveExams = await Exam.find(
+        { startTime: { $lte: nowDate }, endTime: { $gte: fifteenMinsAgo } },
+        { examCode: 1 }
+      ).lean();
+
+      await Promise.all(
+        liveExams.map(async (ex) => {
+          if (!ex.examCode) return;
+          const colName = `${ex.examCode.toUpperCase()}_results`;
+          const docs = await mongoose.connection.db.collection(colName).find(
+            { updatedAt: { $gte: fifteenMinsAgo }, submittedAt: { $exists: false } },
+            { projection: { studentEmail: 1 } }
+          ).toArray();
+
+          docs.forEach((d) => {
+            if (d.studentEmail) activeEmails.add(d.studentEmail.toLowerCase().trim());
+          });
+        })
+      );
+    } catch (e) {
+      // Graceful fallback
+    }
+  }
+
+  return activeEmails.size;
+}
 
 // Helper to get or create single traffic config
 async function getOrCreateConfig() {
@@ -92,14 +157,9 @@ router.get('/public-config', async (req, res) => {
     const activeServers = allServers.filter(s => s.isActive && s.status === 'online');
     
     const activeServersCount = Math.max(1, activeServers.length);
-    const maxCapacity = (config.maxCapacity && config.maxCapacity !== 50) ? config.maxCapacity : (activeServersCount * 50);
+    const maxCapacity = computeEffectiveMaxCapacity(config, activeServersCount);
 
-    const Result = require('../models/Result');
-    const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000);
-    const activeCandidatesCount = await Result.countDocuments({
-      updatedAt: { $gte: tenMinsAgo },
-      submittedAt: { $exists: false }
-    });
+    const activeCandidatesCount = await getLiveCandidateCount();
 
     const isCapacityExceeded = activeCandidatesCount >= Math.floor(maxCapacity * 0.8);
     const isLobbyActive = config.lobbyMode === 'force_enabled' || (config.lobbyMode === 'auto' && isCapacityExceeded);
@@ -312,22 +372,13 @@ router.get('/telemetry-history', async (req, res) => {
     const activeServers = allServers.filter(s => s.isActive);
     const activeCount = Math.max(1, activeServers.length);
     
-    // Scale max capacity dynamically according to registered active server nodes (50 candidates per active node)
-    const maxCapacity = activeCount * 50;
+    // Scale max capacity dynamically according to registered active server nodes or configured override
+    const maxCapacity = computeEffectiveMaxCapacity(config, activeCount);
 
-    const Result = require('../models/Result');
-    const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000);
-    
-    // Count real active candidates currently writing an exam (unsubmitted & active in last 10 minutes)
-    const realActiveCount = await Result.countDocuments({
-      updatedAt: { $gte: tenMinsAgo },
-      submittedAt: { $exists: false }
-    });
+    const activeCandidatesCount = await getLiveCandidateCount();
 
-    const activeCandidatesCount = realActiveCount;
     const isCapacityExceeded = activeCandidatesCount >= Math.floor(maxCapacity * 0.8);
     const isLobbyActive = config.lobbyMode === 'force_enabled' || (config.lobbyMode === 'auto' && isCapacityExceeded);
-    
     const queueDelay = isLobbyActive ? Math.min(45, Math.max(5, Math.ceil(((activeCandidatesCount + 1) / maxCapacity) * 15))) : 0;
 
     // Compute live split for current state
@@ -395,4 +446,6 @@ router.get('/telemetry-history', async (req, res) => {
   }
 });
 
+router.getLiveCandidateCount = getLiveCandidateCount;
+router.computeEffectiveMaxCapacity = computeEffectiveMaxCapacity;
 module.exports = router;

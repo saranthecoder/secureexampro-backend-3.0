@@ -7,6 +7,7 @@ const {
   submitExam,
   getExamByCode,
   getAllExams,
+  getAdminExamDetails,
   getExamResults,
   updateExam,
   deleteExam,
@@ -23,6 +24,7 @@ const {
   updateCodingMarks,
   toggleLocalIdeAccess,
   completeCodingExam,
+  closeAllCodingPapers,
   getStudentReports,
   toggleResultRelease,
   sendScores,
@@ -40,6 +42,7 @@ router.post(
 );
 
 router.get("/all", getAllExams);
+router.get("/admin-details/:examCode", getAdminExamDetails);
 router.get("/results/:examCode", getExamResults);
 router.get("/student-reports/:email", getStudentReports);
 router.post("/:examCode/release-results", toggleResultRelease);
@@ -63,6 +66,7 @@ router.post("/coding/bulk-assign-set/:examCode", bulkAssignCodingSet);
 router.post("/coding/update-marks/:examCode/:email", updateCodingMarks);
 router.post("/coding/toggle-ide-access/:examCode/:email", toggleLocalIdeAccess);
 router.post("/coding/complete-exam/:examCode/:email", completeCodingExam);
+router.post("/coding/close-all/:examCode", closeAllCodingPapers);
 
 // 🔥 Student fetch questions
 router.get(

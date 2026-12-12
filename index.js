@@ -6,6 +6,8 @@ const connectDB = require("./src/config/db");
 const authRoutes = require("./src/routes/authRoutes");
 const examRoutes = require("./src/routes/examRoutes");
 const trafficRoutes = require("./src/routes/trafficRoutes");
+const codingRoutes = require("./src/routes/codingRoutes");
+const interviewRoutes = require("./src/routes/interviewRoutes");
 const cors = require("cors");
 
 connectDB();
@@ -14,13 +16,15 @@ app.use(cors({
   origin: "*",
   methods: "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS",
   credentials: true,
-  allowedHeaders: "Origin,X-Requested-With,Content-Type,Accept,Authorization"
+  allowedHeaders: "Origin,X-Requested-With,Content-Type,Accept,Authorization,X-Exam-Session-Id,X-Idempotency-Key"
 }));
 app.use(express.json({ limit: "10mb" }));
 
 app.use("/api/auth", authRoutes);
 app.use("/api/exam", examRoutes);
 app.use("/api/traffic", trafficRoutes);
+app.use("/api/coding", codingRoutes);
+app.use("/api/interview", interviewRoutes);
 
 app.get("/", (req, res) => {
   res.send("Exam Backend Running");

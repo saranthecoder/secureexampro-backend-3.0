@@ -180,7 +180,7 @@ exports.createExaminer = async (req, res) => {
 // ======================== GET ALL EXAMINERS ========================
 exports.getExaminers = async (req, res) => {
   try {
-    const examiners = await User.find({ role: "examiner" }).sort({ createdAt: -1 });
+    const examiners = await User.find({ role: "examiner" }).sort({ createdAt: -1 }).lean();
     res.json(examiners);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -196,9 +196,10 @@ exports.bulkImportStudents = async (req, res) => {
       return res.status(400).json({ message: "A non-empty list of students is required." });
     }
 
-    const createdList = [];
-    const updatedList = [];
     const errors = [];
+    const normalizedItems = [];
+    const regIds = [];
+    const emails = [];
 
     for (let index = 0; index < students.length; index++) {
       const item = students[index];
@@ -212,37 +213,84 @@ exports.bulkImportStudents = async (req, res) => {
         continue;
       }
 
-      let existing = await User.findOne({
-        $or: [{ registerId: regId }, { rollNumber: regId }, { email: sEmail }]
-      });
+      normalizedItems.push({ regId, sName, sEmail, sPin });
+      regIds.push(regId);
+      emails.push(sEmail);
+    }
 
+    if (normalizedItems.length === 0) {
+      return res.json({
+        message: "Bulk import processed successfully. 0 created, 0 updated.",
+        createdCount: 0,
+        updatedCount: 0,
+        errors
+      });
+    }
+
+    const existingUsers = await User.find({
+      $or: [
+        { registerId: { $in: regIds } },
+        { rollNumber: { $in: regIds } },
+        { email: { $in: emails } }
+      ]
+    }).lean();
+
+    const byReg = new Map();
+    const byEmail = new Map();
+    for (const u of existingUsers) {
+      if (u.registerId) byReg.set(u.registerId.toUpperCase(), u);
+      if (u.rollNumber) byReg.set(u.rollNumber.toUpperCase(), u);
+      if (u.email) byEmail.set(u.email.toLowerCase(), u);
+    }
+
+    const bulkOps = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    for (const item of normalizedItems) {
+      const existing = byReg.get(item.regId) || byEmail.get(item.sEmail);
       if (existing) {
-        existing.name = sName;
-        existing.email = sEmail;
-        existing.registerId = regId;
-        existing.rollNumber = regId;
-        if (sPin) existing.pin = sPin;
-        await existing.save();
-        updatedList.push(existing);
+        const updateSet = {
+          name: item.sName,
+          email: item.sEmail,
+          registerId: item.regId,
+          rollNumber: item.regId
+        };
+        if (item.sPin) updateSet.pin = item.sPin;
+        bulkOps.push({
+          updateOne: {
+            filter: { _id: existing._id },
+            update: { $set: updateSet }
+          }
+        });
+        updatedCount++;
       } else {
-        const newUser = await User.create({
-          name: sName,
-          email: sEmail,
-          registerId: regId,
-          rollNumber: regId,
-          pin: sPin,
+        const newDoc = {
+          name: item.sName,
+          email: item.sEmail,
+          registerId: item.regId,
+          rollNumber: item.regId,
+          pin: item.sPin,
           role: "student",
           createdBy: createdBy || "admin",
           isPinUpdated: false
-        });
-        createdList.push(newUser);
+        };
+        bulkOps.push({ insertOne: { document: newDoc } });
+        // Prevent duplicate insertOne if same student appears twice in same import batch
+        byReg.set(item.regId, newDoc);
+        byEmail.set(item.sEmail, newDoc);
+        createdCount++;
       }
     }
 
+    if (bulkOps.length > 0) {
+      await User.bulkWrite(bulkOps, { ordered: false });
+    }
+
     res.json({
-      message: `Bulk import processed successfully. ${createdList.length} created, ${updatedList.length} updated.`,
-      createdCount: createdList.length,
-      updatedCount: updatedList.length,
+      message: `Bulk import processed successfully. ${createdCount} created, ${updatedCount} updated.`,
+      createdCount,
+      updatedCount,
       errors
     });
   } catch (error) {
@@ -253,9 +301,8 @@ exports.bulkImportStudents = async (req, res) => {
 // ======================== GET ALL STUDENTS ========================
 exports.getStudents = async (req, res) => {
   try {
-    const students = await User.find({ role: "student" }).sort({ createdAt: -1 });
-    const formatted = students.map(s => {
-      const doc = s.toObject();
+    const students = await User.find({ role: "student" }).sort({ createdAt: -1 }).lean();
+    const formatted = students.map(doc => {
       if (!doc.pin) doc.pin = "123456";
       return doc;
     });
