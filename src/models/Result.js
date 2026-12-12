@@ -130,6 +130,10 @@ const resultSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  manuallyCorrected: {
+    type: Boolean,
+    default: false
+  },
   submittedAt: Date
 
 }, { timestamps: true });

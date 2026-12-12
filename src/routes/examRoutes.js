@@ -25,6 +25,7 @@ const {
   toggleLocalIdeAccess,
   completeCodingExam,
   closeAllCodingPapers,
+  updatePaperCodeManualMarks,
   getStudentReports,
   toggleResultRelease,
   sendScores,
@@ -67,6 +68,7 @@ router.post("/coding/update-marks/:examCode/:email", updateCodingMarks);
 router.post("/coding/toggle-ide-access/:examCode/:email", toggleLocalIdeAccess);
 router.post("/coding/complete-exam/:examCode/:email", completeCodingExam);
 router.post("/coding/close-all/:examCode", closeAllCodingPapers);
+router.put("/paper-code/manual-marks/:examCode/:email", updatePaperCodeManualMarks);
 
 // 🔥 Student fetch questions
 router.get(

@@ -1,7 +1,6 @@
 const mongoose = require("mongoose");
 const Exam = require("../models/Exam");
 const Result = require("../models/Result");
-const TrafficConfig = require("../models/TrafficConfig");
 const XLSX = require("xlsx");
 const fs = require("fs");
 
@@ -407,48 +406,9 @@ exports.getExamByCode = async (req, res) => {
     const hasNegativeMarking = exam.questions.some((q) => (q.negativeMarks || 0) > 0);
     const maxNegativeMark = hasNegativeMarking ? Math.max(...exam.questions.map(q => q.negativeMarks || 0)) : 0;
 
-    // Dynamic Lobby Check based on Traffic Capacity & Settings
-    let isLobbyRequired = false;
-    let delaySeconds = 0;
-    let lobbyMode = "auto";
-    try {
-      const BackendServer = require("../models/BackendServer");
-      const trafficRoutes = require("../routes/trafficRoutes");
-      const [trafficConfig, allActiveServers] = await Promise.all([
-        TrafficConfig.findOne().lean(),
-        BackendServer.find({ isActive: true }).lean()
-      ]);
-      const activeServersCount = Math.max(1, allActiveServers.length);
-
-      const maxCap = trafficRoutes.computeEffectiveMaxCapacity
-        ? trafficRoutes.computeEffectiveMaxCapacity(trafficConfig, activeServersCount)
-        : ((trafficConfig?.maxCapacity && trafficConfig?.maxCapacity !== 50) ? trafficConfig.maxCapacity : (activeServersCount * 50));
-      lobbyMode = trafficConfig?.lobbyMode || "auto";
-
-      const activeCount = trafficRoutes.getLiveCandidateCount
-        ? await trafficRoutes.getLiveCandidateCount()
-        : 0;
-
-      if (lobbyMode === "force_enabled") {
-        isLobbyRequired = true;
-        delaySeconds = 10;
-      } else if (lobbyMode === "force_disabled") {
-        isLobbyRequired = false;
-        delaySeconds = 0;
-      } else if (lobbyMode === "auto") {
-        // Auto Dynamic: Trigger lobby when concurrency hits 80% of max capacity threshold
-        if (activeCount >= Math.floor(maxCap * 0.8)) {
-          isLobbyRequired = true;
-          // Stagger candidate exam starts between 5s and 45s to avoid server crashes
-          delaySeconds = Math.min(45, Math.max(5, Math.ceil(((activeCount + 1) / maxCap) * 15)));
-        } else {
-          isLobbyRequired = false;
-          delaySeconds = 0;
-        }
-      }
-    } catch (err) {
-      isLobbyRequired = false;
-    }
+    // Paper Code lobby continues independently via Set A/B/C/D allocation
+    const isLobbyRequired = false;
+    const delaySeconds = 0;
 
     const startTimeMs = new Date(exam.startTime).getTime();
     const nowMs = now.getTime();
@@ -1344,10 +1304,6 @@ exports.closeAllCodingPapers = async (req, res) => {
     const exam = await Exam.findOne({ examCode: cleanCode });
     if (!exam) return res.status(404).json({ message: "Exam not found" });
 
-    const totalPaperMarks = exam.questionSets?.[0]?.paperMaxMarks || 50;
-    const totalExecMarks = exam.questionSets?.[0]?.executionMaxMarks || 50;
-    const maxMarks = totalPaperMarks + totalExecMarks;
-
     const collectionName = `${cleanCode}_results`;
     const DynamicResult =
       mongoose.models[collectionName] ||
@@ -1362,9 +1318,6 @@ exports.closeAllCodingPapers = async (req, res) => {
       if (!candData || candData.codingPhase === "completed") continue;
 
       const email = key.slice(prefix.length).toLowerCase();
-      const paperScore = candData.paperLogicMarks || 0;
-      const execScore = candData.executionOutputMarks || 0;
-      const finalScore = paperScore + execScore;
 
       await DynamicResult.findOneAndUpdate(
         { studentEmail: email },
@@ -1372,15 +1325,16 @@ exports.closeAllCodingPapers = async (req, res) => {
           examCode: cleanCode,
           studentName: candData.name || "Candidate",
           studentEmail: email,
-          assessmentType: "coding_hybrid",
+          assessmentType: exam.assessmentType || "paper_code",
           assignedSet: candData.assignedSet || "Set A",
-          paperLogicMarks: paperScore,
-          executionOutputMarks: execScore,
-          totalCodingScore: finalScore,
-          score: finalScore,
-          positiveMarks: finalScore,
+          paperLogicMarks: 0,
+          executionOutputMarks: 0,
+          totalCodingScore: 0,
+          score: 0,
+          positiveMarks: 0,
           negativeMarks: 0,
-          totalMarks: maxMarks,
+          totalMarks: 0,
+          manuallyCorrected: false,
           codingPhase: "completed",
           allowLocalIdeSwitch: false,
           tabSwitchCount: candData.tabSwitchCount || 0,
@@ -1402,7 +1356,7 @@ exports.closeAllCodingPapers = async (req, res) => {
     res.json({
       success: true,
       closedCount,
-      message: `Closed ${closedCount} active question paper session(s).`,
+      message: `Closed ${closedCount} active question paper session(s). Marks can be entered later after manual paper correction.`,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1418,14 +1372,6 @@ exports.completeCodingExam = async (req, res) => {
     const exam = await Exam.findOne({ examCode: examCode.toUpperCase() });
     if (!exam) return res.status(404).json({ message: "Exam not found" });
 
-    const totalPaperMarks = exam.questionSets?.[0]?.paperMaxMarks || 50;
-    const totalExecMarks = exam.questionSets?.[0]?.executionMaxMarks || 50;
-    const maxMarks = totalPaperMarks + totalExecMarks;
-
-    const paperScore = candData.paperLogicMarks || 0;
-    const execScore = candData.executionOutputMarks || 0;
-    const finalScore = paperScore + execScore;
-
     const collectionName = `${examCode.toUpperCase()}_results`;
     const DynamicResult =
       mongoose.models[collectionName] ||
@@ -1436,15 +1382,16 @@ exports.completeCodingExam = async (req, res) => {
       examCode: examCode.toUpperCase(),
       studentName: candData.name || "Candidate",
       studentEmail: email.toLowerCase(),
-      assessmentType: "coding_hybrid",
+      assessmentType: exam.assessmentType || "paper_code",
       assignedSet: candData.assignedSet || "Set A",
-      paperLogicMarks: paperScore,
-      executionOutputMarks: execScore,
-      totalCodingScore: finalScore,
-      score: finalScore,
-      positiveMarks: finalScore,
+      paperLogicMarks: 0,
+      executionOutputMarks: 0,
+      totalCodingScore: 0,
+      score: 0,
+      positiveMarks: 0,
       negativeMarks: 0,
-      totalMarks: maxMarks,
+      totalMarks: 0,
+      manuallyCorrected: false,
       codingPhase: "completed",
       allowLocalIdeSwitch: false,
       tabSwitchCount: candData.tabSwitchCount || 0,
@@ -1464,14 +1411,64 @@ exports.completeCodingExam = async (req, res) => {
     activeCandidates[key].codingPhase = "completed";
     activeCandidates[key].allowLocalIdeSwitch = false;
 
-    // Trigger automated email scorecard report
-    try {
-      await exports.sendResultEmail({ params: { examCode }, body: { studentEmail: email.toLowerCase() } }, { json: () => {}, status: () => ({ json: () => {} }) });
-    } catch (mailErr) {
-      console.warn("Coding result email dispatch warning:", mailErr.message);
+    res.json({
+      success: true,
+      message: "Question paper session closed. Admin can enter marks after manual paper correction.",
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.updatePaperCodeManualMarks = async (req, res) => {
+  try {
+    const cleanCode = (req.params.examCode || "").toUpperCase().trim();
+    const cleanEmail = decodeURIComponent(req.params.email || "").toLowerCase().trim();
+    const rawScore = Number(req.body?.score);
+    const rawMax = Number(req.body?.totalMarks);
+
+    if (!cleanCode || !cleanEmail) {
+      return res.status(400).json({ message: "Exam code and student email are required." });
+    }
+    if (!Number.isFinite(rawMax) || rawMax <= 0) {
+      return res.status(400).json({ message: "Maximum marks must be a positive number." });
+    }
+    if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > rawMax) {
+      return res.status(400).json({ message: `Score must be between 0 and ${rawMax}.` });
     }
 
-    res.json({ success: true, message: "Coding Assessment completed and scorecard emailed.", score: finalScore });
+    const exam = await Exam.findOne({ examCode: cleanCode });
+    if (!exam) return res.status(404).json({ message: "Exam not found" });
+
+    const collectionName = `${cleanCode}_results`;
+    const DynamicResult =
+      mongoose.models[collectionName] ||
+      mongoose.model(collectionName, Result.schema, collectionName);
+
+    const updated = await DynamicResult.findOneAndUpdate(
+      { studentEmail: cleanEmail },
+      {
+        $set: {
+          score: rawScore,
+          positiveMarks: rawScore,
+          negativeMarks: 0,
+          totalMarks: rawMax,
+          totalCodingScore: rawScore,
+          manuallyCorrected: true,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ message: "Candidate submission record not found for this exam." });
+    }
+
+    res.json({
+      success: true,
+      message: `Manual correction marks (${rawScore}/${rawMax}) saved for ${cleanEmail}.`,
+      result: updated,
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1856,19 +1853,22 @@ exports.getStudentReports = async (req, res) => {
           if (matchesAssigned) {
             if (set.problems && Array.isArray(set.problems) && set.problems.length > 0) {
               set.problems.forEach((prob, pIdx) => {
-                const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
+                const hasManualScore = Boolean(resultDoc.manuallyCorrected) || Number(resultDoc.totalMarks) > 0;
+                const isCorrect = hasManualScore && (resultDoc.score || 0) >= (resultDoc.totalMarks || 100) * 0.5;
                 questionAnalysis.push({
                   questionId: `${set._id || sIdx}_prob_${pIdx}`,
-                  section: `${setName} - Coding`,
+                  section: `${setName} - Paper Code`,
                   questionText: `${prob.title || 'Problem ' + (pIdx + 1)}: ${prob.problemStatement || set.problemStatement || set.instructions || 'Hands-on Coding Assessment'}`,
                   options: {},
                   codeSnippet: set.codeTemplate || "",
                   imageUrl: "",
                   explanation: `Sample Input/Output:\n${prob.sampleInputOutput || set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${prob.instructions || set.instructions || 'N/A'}`,
                   questionType: "CODING",
-                  correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
-                  studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
-                  marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
+                  correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Manual Examiner Evaluation",
+                  studentAnswer: hasManualScore
+                    ? `Manual Paper Correction: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
+                    : "Pending Manual Correction",
+                  marks: resultDoc.totalMarks || 0,
                   negativeMarks: 0,
                   isCorrect,
                   isPartial: false,
@@ -1876,19 +1876,22 @@ exports.getStudentReports = async (req, res) => {
                 });
               });
             } else {
-              const isCorrect = (resultDoc.paperLogicMarks || 0) + (resultDoc.executionOutputMarks || 0) > 0;
+              const hasManualScore = Boolean(resultDoc.manuallyCorrected) || Number(resultDoc.totalMarks) > 0;
+              const isCorrect = hasManualScore && (resultDoc.score || 0) >= (resultDoc.totalMarks || 100) * 0.5;
               questionAnalysis.push({
                 questionId: set._id || `set_${sIdx}`,
-                section: `${setName} - Coding`,
+                section: `${setName} - Paper Code`,
                 questionText: set.problemStatement || set.instructions || `Hands-on Coding Assessment (${setName})`,
                 options: {},
                 codeSnippet: set.codeTemplate || "",
                 imageUrl: "",
                 explanation: `Sample Input/Output:\n${set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${set.instructions || 'N/A'}`,
                 questionType: "CODING",
-                correctAnswer: set.sampleInputOutput || "Sample Test Cases & Program Execution Expected",
-                studentAnswer: `Paper Logic Marks: ${resultDoc.paperLogicMarks || 0} | Execution Output Marks: ${resultDoc.executionOutputMarks || 0}`,
-                marks: (set.paperMaxMarks || 50) + (set.executionMaxMarks || 50),
+                correctAnswer: set.sampleInputOutput || "Manual Examiner Evaluation",
+                studentAnswer: hasManualScore
+                  ? `Manual Paper Correction: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
+                  : "Pending Manual Correction",
+                marks: resultDoc.totalMarks || 0,
                 negativeMarks: 0,
                 isCorrect,
                 isPartial: false,
@@ -1913,7 +1916,11 @@ exports.getStudentReports = async (req, res) => {
         score: resultDoc.score || 0,
         positiveMarks: resultDoc.positiveMarks || 0,
         negativeMarks: resultDoc.negativeMarks || 0,
-        totalMarks: resultDoc.totalMarks || 100,
+        totalMarks:
+          exam.assessmentType === "paper_code" || exam.assessmentType === "coding_hybrid"
+            ? resultDoc.totalMarks || 0
+            : resultDoc.totalMarks || 100,
+        manuallyCorrected: Boolean(resultDoc.manuallyCorrected),
         paperLogicMarks: resultDoc.paperLogicMarks || 0,
         executionOutputMarks: resultDoc.executionOutputMarks || 0,
         assignedSet: resultDoc.assignedSet || "",
@@ -2110,7 +2117,13 @@ exports.sendScores = async (req, res) => {
               <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 15px; border-radius: 8px; margin: 20px 0;">
                 <p style="margin: 5px 0;">Candidate Email: <strong>${r.studentEmail}</strong></p>
                 ${r.studentRollNumber ? `<p style="margin: 5px 0;">Roll Number: <strong>${r.studentRollNumber}</strong></p>` : ""}
-                <p style="margin: 5px 0; font-size: 18px; color: #1d4ed8;">Final Score: <strong>${r.score || 0} / ${r.totalMarks || 100}</strong></p>
+                <p style="margin: 5px 0; font-size: 18px; color: #1d4ed8;">Final Score: <strong>${
+                  (exam.assessmentType === "paper_code" || exam.assessmentType === "coding_hybrid") &&
+                  !r.manuallyCorrected &&
+                  !(Number(r.totalMarks) > 0)
+                    ? "Pending Manual Correction"
+                    : `${r.score || 0} / ${r.totalMarks || 100}`
+                }</strong></p>
               </div>
               <p style="font-size: 12px; color: #64748b;">You can also view your comprehensive diagnostic breakdown in the Student Portal.</p>
             </div>
