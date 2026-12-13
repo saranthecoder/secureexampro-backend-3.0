@@ -2,11 +2,18 @@ const AppError = require("../../utils/AppError");
 const CodingExam = require("../../models/CodingExam");
 const CodingExamSettings = require("../../models/CodingExamSettings");
 const CodingQuestion = require("../../models/CodingQuestion");
+const CodingTestCase = require("../../models/CodingTestCase");
 const CandidateCodingAttempt = require("../../models/CandidateCodingAttempt");
+const { aggregateAttemptScore } = require("./scoringEngine");
 const CodingSubmission = require("../../models/CodingSubmission");
 const CodingSubmissionResult = require("../../models/CodingSubmissionResult");
 const ExamViolation = require("../../models/ExamViolation");
 const User = require("../../models/User");
+const {
+  getQaStaffEmailSet,
+  isQaStaffEmail,
+  buildQaEmailExclusionList,
+} = require("../../utils/qaFilter");
 
 const CLIPBOARD_TYPES = new Set(["COPY_ATTEMPT", "PASTE_ATTEMPT", "CUT_ATTEMPT", "COPY_PASTE_ATTEMPT"]);
 const SHORTCUT_TYPES = new Set(["RESTRICTED_SHORTCUT", "DEVTOOLS_ATTEMPT", "OS_KEY_BLOCKED"]);
@@ -77,14 +84,35 @@ class CodingReportsService {
     // If batch filter is supplied, narrow scopedExams to exams covering that batch unless user batch matches
     const batchTrim = String(batch || "").trim().toLowerCase();
 
-    const [attempts, settingsDocs] = await Promise.all([
+    const accessibleIds = allAccessibleExams.map((e) => e._id);
+    const qaEmailSet = await getQaStaffEmailSet({
+      extraEmails: [authUser?.email, ...allAccessibleExams.map((e) => e.createdBy)],
+    });
+    const qaExclusionList = buildQaEmailExclusionList(qaEmailSet);
+
+    const [attempts, settingsDocs, emailStatRows] = await Promise.all([
       scopedExamIds.length > 0
         ? CandidateCodingAttempt.find({ examId: { $in: scopedExamIds } }).sort({ createdAt: -1 }).lean()
         : [],
       scopedExamIds.length > 0
         ? CodingExamSettings.find({ examId: { $in: scopedExamIds } }).lean()
         : [],
+      accessibleIds.length > 0
+        ? CandidateCodingAttempt.aggregate([
+            { $match: { examId: { $in: accessibleIds }, candidateEmail: { $nin: qaExclusionList } } },
+            {
+              $group: {
+                _id: "$examId",
+                totalResults: { $sum: 1 },
+                emailedCount: { $sum: { $cond: [{ $eq: ["$isEmailed", true] }, 1, 0] } },
+              },
+            },
+          ])
+        : [],
     ]);
+    const emailStatsByExam = new Map(
+      emailStatRows.map((r) => [r._id.toString(), { totalResults: r.totalResults || 0, emailedCount: r.emailedCount || 0 }])
+    );
 
     const settingsByExam = new Map(settingsDocs.map((s) => [s.examId.toString(), s]));
 
@@ -138,7 +166,7 @@ class CodingReportsService {
         ? ExamViolation.find({ attemptId: { $in: attemptIds } }).sort({ occurredAt: -1 }).lean()
         : [],
       candidateEmails.length > 0
-        ? User.find({ email: { $in: candidateEmails } }).select("email name registerId rollNumber batch").lean()
+        ? User.find({ email: { $in: candidateEmails } }).select("email name registerId rollNumber batch role").lean()
         : [],
     ]);
 
@@ -185,10 +213,18 @@ class CodingReportsService {
       const attViols = violsByAttempt.get(att._id.toString()) || [];
 
       const maxScore = Number(att.maxScore || exam?.totalMarks || 0);
-      const totalScore = Number(att.totalScore || 0);
+      const settings = settingsByExam.get(att.examId.toString());
+      const aggregationMode = settings?.submissionAggregation || "best";
+      const computedScore = aggregateAttemptScore(attSubs, aggregationMode);
+      const storedScore = Number(att.totalScore || 0);
+      // Protect against historical auto-submit race that recorded 0 despite graded submit records
+      const totalScore =
+        computedScore > storedScore && (storedScore === 0 || aggregationMode === "best")
+          ? computedScore
+          : storedScore;
       const percentage = maxScore > 0 ? round2((totalScore / maxScore) * 100) : 0;
 
-      // Per-question pass/fail status
+      // Per-question pass/fail status & test case counts
       const draftQIds = new Set((att.savedDrafts || []).map((d) => d.questionId.toString()));
       const subQMap = new Map();
       for (const s of attSubs) {
@@ -200,6 +236,8 @@ class CodingReportsService {
       let questionsAttempted = 0;
       let questionsPassed = 0;
       let questionsFailed = 0;
+      let totalTestCases = 0;
+      let passedTestCases = 0;
 
       for (const q of examQs) {
         const qk = q._id.toString();
@@ -212,13 +250,23 @@ class CodingReportsService {
           const solved = qSubs.some((s) => s.verdict === "AC");
           if (solved) questionsPassed++;
           else questionsFailed++;
+          const chosenSub =
+            aggregationMode === "last"
+              ? qSubs[0]
+              : [...qSubs].sort((a, b) => Number(b.scoreAwarded || 0) - Number(a.scoreAwarded || 0))[0];
+          totalTestCases += Number(chosenSub.sampleTotal || 0) + Number(chosenSub.hiddenTotal || 0);
+          passedTestCases += Number(chosenSub.samplePassed || 0) + Number(chosenSub.hiddenPassed || 0);
         } else if (hasDraft) {
           questionsFailed++;
         }
       }
+      const failedTestCases = Math.max(0, totalTestCases - passedTestCases);
 
       const candidateBatch = user?.batch || (exam?.assignedBatches || []).join(", ") || "";
       const passedOverall = percentage >= 40 && att.status === "submitted" && !att.isTerminated;
+      const isQaTestAttempt =
+        isQaStaffEmail(att.candidateEmail, qaEmailSet) ||
+        ["admin", "examiner"].includes(String(user?.role || "").toLowerCase());
 
       return {
         attemptId: att._id,
@@ -237,6 +285,15 @@ class CodingReportsService {
         questionsAttempted,
         questionsPassed,
         questionsFailed,
+        totalTestCases,
+        passedTestCases,
+        failedTestCases,
+        lastEvaluatedAt: att.lastEvaluatedAt || null,
+        isResultReleased: Boolean(exam.isResultReleased),
+        isEmailed: Boolean(att.isEmailed),
+        emailedAt: att.emailedAt || null,
+        emailError: att.emailError || "",
+        isQaTestAttempt,
         completionStatus: att.status,
         submissionMode: att.submissionMode || "none",
         passedOverall,
@@ -479,7 +536,18 @@ class CodingReportsService {
         events: formattedEvents,
       },
       filterOptions: {
-        exams: allAccessibleExams.map((e) => ({ _id: e._id, examCode: e.examCode, title: e.title })),
+        exams: allAccessibleExams.map((e) => {
+          const st = emailStatsByExam.get(e._id.toString()) || { totalResults: 0, emailedCount: 0 };
+          return {
+            _id: e._id,
+            examCode: e.examCode,
+            title: e.title,
+            isResultReleased: Boolean(e.isResultReleased),
+            resultReleasedAt: e.resultReleasedAt || null,
+            totalResults: st.totalResults,
+            emailedCount: st.emailedCount,
+          };
+        }),
         batches: Array.from(allBatchesSet).sort(),
       },
     };
@@ -512,10 +580,22 @@ class CodingReportsService {
     const questions = scopeQuestionsToAttempt(poolQuestions, attempt);
 
     const submissionIds = submissions.map((s) => s._id);
-    const results =
+    const questionIds = questions.map((q) => q._id);
+    const [results, allQuestionTestCases] = await Promise.all([
       submissionIds.length > 0
-        ? await CodingSubmissionResult.find({ submissionId: { $in: submissionIds } }).lean()
-        : [];
+        ? CodingSubmissionResult.find({ submissionId: { $in: submissionIds } }).lean()
+        : [],
+      questionIds.length > 0
+        ? CodingTestCase.find({ questionId: { $in: questionIds } }).sort({ order: 1, createdAt: 1 }).lean()
+        : [],
+    ]);
+
+    const testCasesByQuestion = new Map();
+    for (const tc of allQuestionTestCases) {
+      const qk = tc.questionId.toString();
+      if (!testCasesByQuestion.has(qk)) testCasesByQuestion.set(qk, []);
+      testCasesByQuestion.get(qk).push(tc);
+    }
 
     const resultsBySub = new Map();
     for (const r of results) {
@@ -526,6 +606,9 @@ class CodingReportsService {
 
     const aggregationMode = settings?.submissionAggregation || "best";
 
+    let totalTestCases = 0;
+    let passedTestCases = 0;
+
     const questionReports = questions.map((q) => {
       const qIdStr = q._id.toString();
       const qSubmitHistory = submissions.filter(
@@ -534,16 +617,56 @@ class CodingReportsService {
       const qDraft = (attempt.savedDrafts || []).find((d) => d.questionId.toString() === qIdStr);
 
       let awardedScore = 0;
+      let chosenSub = qSubmitHistory[0] || null;
       if (qSubmitHistory.length > 0) {
         if (aggregationMode === "last") {
-          awardedScore = Number(qSubmitHistory[0].scoreAwarded || 0);
+          chosenSub = qSubmitHistory[0];
+          awardedScore = Number(chosenSub.scoreAwarded || 0);
         } else {
-          awardedScore = Math.max(...qSubmitHistory.map((s) => Number(s.scoreAwarded || 0)));
+          chosenSub = [...qSubmitHistory].sort(
+            (a, b) => Number(b.scoreAwarded || 0) - Number(a.scoreAwarded || 0)
+          )[0];
+          awardedScore = Number(chosenSub?.scoreAwarded || 0);
         }
       }
 
-      const latestSub = qSubmitHistory[0] || null;
+      const latestSub = chosenSub;
       const latestResults = latestSub ? resultsBySub.get(latestSub._id.toString()) || [] : [];
+      const resByTcId = new Map(latestResults.map((r) => [String(r.testCaseId), r]));
+      const qTcs = testCasesByQuestion.get(qIdStr) || [];
+
+      const testCaseBreakdown = qTcs.map((tc, idx) => {
+        const res = resByTcId.get(tc._id.toString());
+        return {
+          caseNumber: idx + 1,
+          testCaseId: tc._id,
+          visibility: tc.visibility || (tc.isHidden ? "hidden" : "sample"),
+          isHidden: Boolean(tc.isHidden || tc.visibility === "hidden"),
+          input: tc.input || "",
+          expectedOutput: tc.expectedOutput || "",
+          actualOutput: res?.actualOutput ?? "",
+          errorOutput: res?.errorOutput ?? "",
+          status: res?.status || (chosenSub ? chosenSub.verdict : "NOT_RUN"),
+          passed: Boolean(res?.passed),
+          marksAwarded: Number(res?.marksAwarded || 0),
+          maxMarks: Number(res?.maxMarks || 0),
+          executionTimeMs: Number(res?.executionTimeMs || 0),
+          memoryKb: Number(res?.memoryKb || 0),
+        };
+      });
+
+      const qPassedCases = chosenSub
+        ? Number(chosenSub.samplePassed || 0) + Number(chosenSub.hiddenPassed || 0)
+        : 0;
+      const qTotalCases =
+        qTcs.length > 0
+          ? qTcs.length
+          : chosenSub
+            ? Number(chosenSub.sampleTotal || 0) + Number(chosenSub.hiddenTotal || 0)
+            : 0;
+      const qFailedCases = Math.max(0, qTotalCases - qPassedCases);
+      totalTestCases += qTotalCases;
+      passedTestCases += qPassedCases;
 
       const compilationErrors = qSubmitHistory
         .filter((s) => s.verdict === "CE" && s.compileOutput)
@@ -576,6 +699,10 @@ class CodingReportsService {
         awardedScore,
         bestVerdict,
         submissionsCount: qSubmitHistory.length,
+        passedCases: qPassedCases,
+        failedCases: qFailedCases,
+        totalCases: qTotalCases,
+        testCaseBreakdown,
         finalSourceCode: latestSub?.sourceCode ?? qDraft?.sourceCode ?? "",
         finalLanguage: latestSub?.language || qDraft?.language || "java",
         executionTimeMs: latestSub?.executionTimeMs ?? 0,
@@ -603,7 +730,13 @@ class CodingReportsService {
     });
 
     const maxScore = Number(attempt.maxScore || exam.totalMarks || 0);
-    const totalScore = Number(attempt.totalScore || 0);
+    const computedScore = aggregateAttemptScore(submissions, aggregationMode);
+    const storedScore = Number(attempt.totalScore || 0);
+    const totalScore =
+      computedScore > storedScore && (storedScore === 0 || aggregationMode === "best")
+        ? computedScore
+        : storedScore;
+    const failedTestCases = Math.max(0, totalTestCases - passedTestCases);
 
     return {
       candidate: {
@@ -622,6 +755,8 @@ class CodingReportsService {
         totalMarks: exam.totalMarks,
         scoringMode: settings?.scoringMode || "weighted",
         submissionAggregation: aggregationMode,
+        isResultReleased: Boolean(exam.isResultReleased),
+        resultReleasedAt: exam.resultReleasedAt || null,
       },
       attempt: {
         _id: attempt._id,
@@ -633,6 +768,13 @@ class CodingReportsService {
         totalScore,
         maxScore,
         percentage: maxScore > 0 ? round2((totalScore / maxScore) * 100) : 0,
+        totalTestCases,
+        passedTestCases,
+        failedTestCases,
+        lastEvaluatedAt: attempt.lastEvaluatedAt || null,
+        isEmailed: Boolean(attempt.isEmailed),
+        emailedAt: attempt.emailedAt || null,
+        emailError: attempt.emailError || "",
         violationCount: attempt.violationCount || violations.length,
         flaggedForReview: Boolean(attempt.flaggedForReview),
         flagReason: attempt.flagReason || "",
@@ -726,7 +868,14 @@ class CodingReportsService {
       "Questions Attempted",
       "Questions Passed",
       "Questions Failed",
+      "Test Cases Passed",
+      "Test Cases Failed",
+      "Total Test Cases",
       "Completion Status",
+      "Result Released",
+      "Mail Sent",
+      "Mail Sent At",
+      "Last Re-Evaluated At",
       "Security Events",
       "Flagged For Review",
       "Submitted At",
@@ -744,7 +893,14 @@ class CodingReportsService {
       c.questionsAttempted,
       c.questionsPassed,
       c.questionsFailed,
+      c.passedTestCases ?? 0,
+      c.failedTestCases ?? 0,
+      c.totalTestCases ?? 0,
       c.completionStatus,
+      c.isResultReleased ? "Yes" : "No",
+      c.isEmailed ? "Sent" : "Pending",
+      c.emailedAt ? new Date(c.emailedAt).toISOString() : "",
+      c.lastEvaluatedAt ? new Date(c.lastEvaluatedAt).toISOString() : "",
       c.violationCount,
       c.flaggedForReview ? "Yes" : "No",
       c.submittedAt ? new Date(c.submittedAt).toISOString() : "",

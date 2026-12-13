@@ -63,6 +63,18 @@ function buildSanitizedSessionPayload(sessionDoc, template, responses = []) {
   };
 }
 
+function sanitizeSessionReportVisibility(report, template) {
+  if (!report) {
+    return {
+      resultPendingRelease: template ? !Boolean(template.isResultReleased) : false,
+    };
+  }
+  if (report.isReleasedToCandidate === false) {
+    return { resultPendingRelease: true };
+  }
+  return { report, resultPendingRelease: false };
+}
+
 class InterviewEngineService {
   isCandidateAssigned(template, authUser) {
     if (authUser.role === "admin") return true;
@@ -96,13 +108,14 @@ class InterviewEngineService {
       throw new AppError("Access denied: you are not assigned to this AI interview.", 403);
     }
 
+    const isQaStaff = authUser?.role === "admin" || authUser?.role === "examiner";
     const now = Date.now();
-    if (template.availableFrom && now < new Date(template.availableFrom).getTime()) {
+    if (!isQaStaff && template.availableFrom && now < new Date(template.availableFrom).getTime()) {
       throw new AppError("Interview availability window has not opened yet.", 403, {
         availableFrom: template.availableFrom,
       });
     }
-    if (template.deadline && now > new Date(template.deadline).getTime()) {
+    if (!isQaStaff && template.deadline && now > new Date(template.deadline).getTime()) {
       throw new AppError("Interview deadline has already passed.", 403, {
         deadline: template.deadline,
       });
@@ -310,7 +323,7 @@ class InterviewEngineService {
 
     const preloadedQuestions = await this.buildPreloadedQuestionsSnapshot(template);
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + Number(template.totalDurationMinutes || 20) * 60 * 1000);
+    const expiresAt = new Date(now.getTime() + Number(template.totalDurationMinutes || 5) * 60 * 1000);
     const greetingText = dialogue.buildGreetingDialogue({
       candidateName: authUser.name,
       category: template.category,
@@ -357,7 +370,7 @@ class InterviewEngineService {
       startedAt: now,
       expiresAt,
       lastActivityAt: now,
-      remainingSecondsSnapshot: Number(template.totalDurationMinutes || 20) * 60,
+      remainingSecondsSnapshot: Number(template.totalDurationMinutes || 5) * 60,
     });
 
     return {
@@ -378,14 +391,16 @@ class InterviewEngineService {
     }
 
     const responses = await sessionRepo.findResponsesBySession(session._id);
-    const report =
+    const rawReport =
       session.conversationState === "COMPLETED"
         ? await sessionRepo.findLatestReportForCandidate(session._id)
         : null;
 
     return {
       ...buildSanitizedSessionPayload(session, template, responses),
-      ...(report ? { report } : {}),
+      ...(session.conversationState === "COMPLETED"
+        ? sanitizeSessionReportVisibility(rawReport, template)
+        : {}),
     };
   }
 
@@ -777,13 +792,13 @@ class InterviewEngineService {
 
     // Completed all questions -> generate final InterviewReport
     session = await this.finalizeSessionDocument(session, template, "completed");
-    const [responses, report] = await Promise.all([
+    const [responses, rawReport] = await Promise.all([
       sessionRepo.findResponsesBySession(session._id),
       sessionRepo.findLatestReportForCandidate(session._id),
     ]);
     return {
       ...buildSanitizedSessionPayload(session, template, responses),
-      report,
+      ...sanitizeSessionReportVisibility(rawReport, template),
     };
   }
 
@@ -796,7 +811,7 @@ class InterviewEngineService {
       session.conversationState === "COMPLETED" ? 0 : computeRemainingSeconds(session.expiresAt);
 
     if (session.status === "terminated") {
-      const report = await sessionRepo.findLatestReportForCandidate(session._id);
+      const rawReport = await sessionRepo.findLatestReportForCandidate(session._id);
       return {
         expired: true,
         terminated: true,
@@ -805,19 +820,19 @@ class InterviewEngineService {
         status: session.status,
         remainingSeconds: 0,
         serverTime: new Date().toISOString(),
-        report,
+        ...sanitizeSessionReportVisibility(rawReport, template),
       };
     }
 
     if (session.conversationState !== "COMPLETED" && remainingSeconds <= 0) {
       session = await this.finalizeSessionDocument(session, template, "auto_submitted");
-      const report = await sessionRepo.findLatestReportForCandidate(session._id);
+      const rawReport = await sessionRepo.findLatestReportForCandidate(session._id);
       return {
         expired: true,
         conversationState: session.conversationState,
         remainingSeconds: 0,
         serverTime: new Date().toISOString(),
-        report,
+        ...sanitizeSessionReportVisibility(rawReport, template),
       };
     }
 
@@ -848,13 +863,13 @@ class InterviewEngineService {
       session = await this.finalizeSessionDocument(session, template, reason);
     }
 
-    const [responses, report] = await Promise.all([
+    const [responses, rawReport] = await Promise.all([
       sessionRepo.findResponsesBySession(session._id),
       sessionRepo.findLatestReportForCandidate(session._id),
     ]);
     return {
       ...buildSanitizedSessionPayload(session, template, responses),
-      report,
+      ...sanitizeSessionReportVisibility(rawReport, template),
     };
   }
 
@@ -1086,7 +1101,7 @@ class InterviewEngineService {
 
     const startedMs = session.startedAt ? new Date(session.startedAt).getTime() : now.getTime();
     const elapsedSeconds = Math.max(0, Math.round((now.getTime() - startedMs) / 1000));
-    const configuredDurationMinutes = Number(template?.totalDurationMinutes || 20);
+    const configuredDurationMinutes = Number(template?.totalDurationMinutes || 5);
     const totalDurationSeconds = Math.min(configuredDurationMinutes * 60, elapsedSeconds);
 
     const closingMsg = dialogue.buildClosingDialogue({
@@ -1149,7 +1164,7 @@ class InterviewEngineService {
       studyRecommendations: Array.from(studyTopics).slice(0, 6),
       overallFeedback: `Completed ${evalByQuestion.size} of ${preloaded.length} preloaded questions with ${percentage}% overall score (${recommendation}).`,
       questionWiseResults,
-      isReleasedToCandidate: true,
+      isReleasedToCandidate: Boolean(template?.isResultReleased),
       generatedAt: now,
     });
 
@@ -1190,11 +1205,32 @@ class InterviewEngineService {
     const tMap = new Map(templates.map((t) => [t._id.toString(), t]));
     return reports.map((r) => {
       const t = tMap.get(r.templateId.toString());
+      const released = r.isReleasedToCandidate !== false;
+      if (!released) {
+        return {
+          _id: r._id,
+          sessionId: r.sessionId,
+          templateId: r.templateId,
+          interviewTitle: r.interviewTitle || t?.title || "AI Technical Interview",
+          category: r.interviewCategory || t?.category || "Technical",
+          interviewCode: r.interviewCode || t?.interviewCode || "",
+          isReleasedToCandidate: false,
+          statusMessage: "Results pending examiner release",
+          totalScore: null,
+          maxScore: null,
+          percentage: null,
+          passed: false,
+          questionsAnswered: r.questionsAnswered,
+          questionsTotal: r.questionsTotal,
+          recommendation: "Pending Release",
+          generatedAt: r.generatedAt,
+        };
+      }
       return {
         ...r,
-        interviewTitle: t?.title || "AI Technical Interview",
-        category: t?.category || "Technical",
-        interviewCode: t?.interviewCode || "",
+        interviewTitle: r.interviewTitle || t?.title || "AI Technical Interview",
+        category: r.interviewCategory || t?.category || "Technical",
+        interviewCode: r.interviewCode || t?.interviewCode || "",
       };
     });
   }

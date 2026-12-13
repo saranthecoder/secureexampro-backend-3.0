@@ -12,6 +12,46 @@ const {
 } = require("./scoringEngine");
 
 const runRateBuckets = new Map();
+const activeFinalizations = new Map();
+
+function maskSubmissionForCandidate(sub) {
+  const plain = sub && typeof sub.toObject === "function" ? sub.toObject() : { ...(sub || {}) };
+  return {
+    ...plain,
+    verdict: "SAVED",
+    compileOutput: "",
+    executionTimeMs: 0,
+    memoryKb: 0,
+    samplePassed: 0,
+    sampleTotal: 0,
+    hiddenPassed: 0,
+    hiddenTotal: 0,
+    scoreAwarded: null,
+    maxMarks: null,
+  };
+}
+
+function buildMaskedSubmissionResponse(sub, { duplicateRetry = false } = {}) {
+  return {
+    ...(duplicateRetry ? { duplicateRetry: true } : {}),
+    scoresHidden: true,
+    submission: maskSubmissionForCandidate(sub),
+    results: [],
+    summary: {
+      scoresHidden: true,
+      submittedOnly: true,
+      totalTestCases: 0,
+      passedTestCases: 0,
+      failedTestCases: 0,
+      executionTimeMs: 0,
+      memoryKb: 0,
+      verdict: "SAVED",
+      verdictLabel: "Submitted",
+      scoreAwarded: null,
+      maxMarks: null,
+    },
+  };
+}
 
 function enforceRunRateLimit(key, maxPerMinute = 20) {
   const now = Date.now();
@@ -43,7 +83,14 @@ class CodingCandidateService {
     }
   }
 
-  assertExamWindowOpen(exam, now = new Date()) {
+  isQaStaffRole(authUser) {
+    return authUser?.role === "admin" || authUser?.role === "examiner";
+  }
+
+  assertExamWindowOpen(exam, now = new Date(), authUser = null) {
+    if (this.isQaStaffRole(authUser)) {
+      return;
+    }
     if (exam.status !== "published") {
       throw new AppError("This coding examination is not currently published.", 403);
     }
@@ -172,8 +219,8 @@ class CodingCandidateService {
           language: draft.language,
           sourceCode: draft.sourceCode,
           verdict: "PENDING",
-          sampleTotal: targetTestCases.filter((tc) => !tc.isHidden).length,
-          hiddenTotal: targetTestCases.filter((tc) => tc.isHidden).length,
+          sampleTotal: targetTestCases.filter((tc) => !tc.isHidden && tc.visibility !== "hidden").length,
+          hiddenTotal: targetTestCases.filter((tc) => tc.isHidden || tc.visibility === "hidden").length,
           maxMarks: Number(question.maxMarks || 0),
         });
 
@@ -236,23 +283,47 @@ class CodingCandidateService {
   }
 
   async finalizeExpiredAttempt(attempt, exam, settings, authUser = null) {
-    if (!attempt || attempt.status !== "in_progress") return attempt;
-    if (settings?.autoSubmitOnTimeUp !== false) {
-      await this.evaluatePendingDrafts(attempt, exam, settings, authUser);
-      const submissions = await codingAttemptRepo.findSubmissionsByAttempt(attempt._id);
-      const totalScore = aggregateAttemptScore(submissions, settings?.submissionAggregation || "best");
-      const claimed = await codingAttemptRepo.atomicClaimForSubmit(attempt._id, {
-        status: "submitted",
-        submittedAt: new Date(),
-        submissionMode: "auto_time_up",
-        totalScore,
-      });
-      return claimed || codingAttemptRepo.findAttemptById(attempt._id);
+    if (!attempt) return attempt;
+    const key = attempt._id.toString();
+    if (activeFinalizations.has(key)) {
+      return activeFinalizations.get(key);
     }
-    return codingAttemptRepo.updateAttemptById(attempt._id, {
-      status: "expired",
-      submittedAt: new Date(),
+
+    const work = (async () => {
+      const freshAttempt = await codingAttemptRepo.findAttemptById(attempt._id);
+      if (!freshAttempt || freshAttempt.status !== "in_progress") {
+        return freshAttempt || attempt;
+      }
+
+      if (settings?.autoSubmitOnTimeUp !== false) {
+        await this.evaluatePendingDrafts(freshAttempt, exam, settings, authUser);
+        const submissions = await codingAttemptRepo.findSubmissionsByAttempt(freshAttempt._id);
+        const totalScore = aggregateAttemptScore(submissions, settings?.submissionAggregation || "best");
+        const claimed = await codingAttemptRepo.atomicClaimForSubmit(freshAttempt._id, {
+          status: "submitted",
+          submittedAt: new Date(),
+          submissionMode: "auto_time_up",
+          totalScore,
+        });
+        const finalDoc = claimed || (await codingAttemptRepo.findAttemptById(freshAttempt._id));
+        // Re-sync totalScore monotonically after claim so concurrent submissions never leave stale 0
+        const latestSubs = await codingAttemptRepo.findSubmissionsByAttempt(freshAttempt._id);
+        const finalScore = aggregateAttemptScore(latestSubs, settings?.submissionAggregation || "best");
+        if (finalDoc && finalScore > Number(finalDoc.totalScore || 0)) {
+          return codingAttemptRepo.updateAttemptById(freshAttempt._id, { totalScore: finalScore });
+        }
+        return finalDoc;
+      }
+      return codingAttemptRepo.updateAttemptById(freshAttempt._id, {
+        status: "expired",
+        submittedAt: new Date(),
+      });
+    })().finally(() => {
+      activeFinalizations.delete(key);
     });
+
+    activeFinalizations.set(key, work);
+    return work;
   }
 
   async assertAttemptWritable(attempt, exam, now = new Date(), authUser = null) {
@@ -266,10 +337,10 @@ class CodingCandidateService {
       throw new AppError("Examination attempt time has expired.", 403);
     }
 
-    const effectiveDeadlineMs = Math.min(
-      new Date(attempt.expiresAt).getTime(),
-      new Date(exam.endTime).getTime()
-    );
+    const isQaStaff = this.isQaStaffRole(authUser);
+    const effectiveDeadlineMs = isQaStaff
+      ? new Date(attempt.expiresAt).getTime()
+      : Math.min(new Date(attempt.expiresAt).getTime(), new Date(exam.endTime).getTime());
 
     if (now.getTime() > effectiveDeadlineMs) {
       const settings = await codingExamRepo.getSettings(exam._id);
@@ -277,7 +348,7 @@ class CodingCandidateService {
       throw new AppError("Your examination duration has expired and edits are locked.", 403);
     }
 
-    this.assertExamWindowOpen(exam, now);
+    this.assertExamWindowOpen(exam, now, authUser);
   }
 
   async joinExamByCode(examCode, authUser) {
@@ -292,7 +363,7 @@ class CodingCandidateService {
     }
 
     const now = new Date();
-    this.assertExamWindowOpen(exam, now);
+    this.assertExamWindowOpen(exam, now, authUser);
 
     if (exam.allowCodeJoin === false) {
       this.assertCandidateAssigned(exam, authUser);
@@ -395,7 +466,7 @@ class CodingCandidateService {
     this.assertCandidateAssigned(exam, authUser);
 
     const now = new Date();
-    this.assertExamWindowOpen(exam, now);
+    this.assertExamWindowOpen(exam, now, authUser);
 
     let existing = await codingAttemptRepo.findAttemptByExamAndEmail(exam._id, authUser.email);
     const settings = await codingExamRepo.getSettings(exam._id);
@@ -424,7 +495,9 @@ class CodingCandidateService {
 
     const durationDeadline = now.getTime() + exam.durationMinutes * 60 * 1000;
     const examEndMs = new Date(exam.endTime).getTime();
-    const expiresAt = new Date(Math.min(durationDeadline, examEndMs));
+    const expiresAt = this.isQaStaffRole(authUser)
+      ? new Date(durationDeadline)
+      : new Date(Math.min(durationDeadline, examEndMs));
 
     const questionPool = await codingQuestionRepo.findByExamId(exam._id);
     const chosenQuestions = this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
@@ -487,7 +560,7 @@ class CodingCandidateService {
 
     this.assertCandidateAssigned(exam, authUser);
     const now = new Date();
-    this.assertExamWindowOpen(exam, now);
+    this.assertExamWindowOpen(exam, now, authUser);
 
     let attempt = await codingAttemptRepo.findAttemptByExamAndEmail(exam._id, authUser.email);
     if (!attempt) {
@@ -608,10 +681,9 @@ class CodingCandidateService {
     }
 
     const now = new Date();
-    const effectiveDeadlineMs = Math.min(
-      new Date(attempt.expiresAt).getTime(),
-      new Date(exam.endTime).getTime()
-    );
+    const effectiveDeadlineMs = this.isQaStaffRole(authUser)
+      ? new Date(attempt.expiresAt).getTime()
+      : Math.min(new Date(attempt.expiresAt).getTime(), new Date(exam.endTime).getTime());
 
     const settings = await codingExamRepo.getSettings(exam._id);
     let autoSubmitted = false;
@@ -625,6 +697,8 @@ class CodingCandidateService {
         ? Math.max(0, Math.floor((effectiveDeadlineMs - now.getTime()) / 1000))
         : 0;
 
+    const showScoresToCandidate = Boolean(settings?.showScoresToCandidate);
+
     return {
       serverTime: now.toISOString(),
       expiresAt: attempt.expiresAt,
@@ -635,8 +709,9 @@ class CodingCandidateService {
       terminationReason: attempt.terminationReason || "",
       submitUnlocked: Boolean(attempt.submitUnlocked),
       requireAdminSubmitApproval: settings?.requireAdminSubmitApproval !== false,
+      scoresHidden: !showScoresToCandidate,
       autoSubmitted,
-      totalScore: attempt.totalScore || 0,
+      totalScore: showScoresToCandidate ? attempt.totalScore || 0 : null,
       maxScore: attempt.maxScore || exam.totalMarks || 0,
       lastSavedAt: attempt.lastSavedAt || null,
       lastActiveQuestionId: attempt.lastActiveQuestionId || null,
@@ -756,7 +831,8 @@ class CodingCandidateService {
     if (cleanClientKey) {
       const existingDup = await codingAttemptRepo.findSubmissionByClientKey(attempt._id, cleanClientKey);
       if (existingDup) {
-        return this.formatExistingSubmissionResponse(existingDup);
+        const dupSettings = await codingExamRepo.getSettings(attempt.examId);
+        return this.formatExistingSubmissionResponse(existingDup, dupSettings);
       }
     }
 
@@ -863,6 +939,9 @@ class CodingCandidateService {
         compileOutput: execErr.message || "Internal evaluation error",
         scoreAwarded: 0,
       });
+      if (!settings?.showScoresToCandidate && dto.submissionType === "submit") {
+        return buildMaskedSubmissionResponse(failedSubmission);
+      }
       return {
         submission: failedSubmission,
         results: [],
@@ -935,6 +1014,11 @@ class CodingCandidateService {
     }
 
     // Sanitize hidden test cases before returning to candidate
+    const showScoresToCandidate = Boolean(settings?.showScoresToCandidate);
+    if (!showScoresToCandidate && dto.submissionType === "submit") {
+      return buildMaskedSubmissionResponse(finalizedSubmission);
+    }
+
     const sanitizedResults = createdResults.map((doc) => {
       const r = doc.toObject ? doc.toObject() : doc;
       if (r.isHidden) {
@@ -978,7 +1062,12 @@ class CodingCandidateService {
     };
   }
 
-  async formatExistingSubmissionResponse(submission) {
+  async formatExistingSubmissionResponse(submission, settings = null) {
+    const resolvedSettings = settings || (await codingExamRepo.getSettings(submission.examId));
+    if (!resolvedSettings?.showScoresToCandidate && submission.submissionType === "submit") {
+      return buildMaskedSubmissionResponse(submission, { duplicateRetry: true });
+    }
+
     const rawResults = await codingAttemptRepo.findSubmissionResults(submission._id);
     const testCases = await codingQuestionRepo.findTestCasesByQuestion(submission.questionId, {
       includeHidden: true,
@@ -1031,7 +1120,14 @@ class CodingCandidateService {
     const attempt = await codingAttemptRepo.findAttemptById(attemptId);
     this.assertAttemptOwnership(attempt, authUser);
 
-    return codingAttemptRepo.findSubmissionsByAttempt(attemptId, { questionId });
+    const [subs, settings] = await Promise.all([
+      codingAttemptRepo.findSubmissionsByAttempt(attemptId, { questionId }),
+      codingExamRepo.getSettings(attempt.examId),
+    ]);
+    if (!settings?.showScoresToCandidate) {
+      return subs.map((s) => (s.submissionType === "submit" ? maskSubmissionForCandidate(s) : s));
+    }
+    return subs;
   }
 
   async getSubmissionResults(submissionId, authUser) {
@@ -1042,10 +1138,21 @@ class CodingCandidateService {
       throw new AppError("Forbidden: you cannot access another candidate's submission results.", 403);
     }
 
+    const isAdminOrExaminer = ["admin", "examiner"].includes(authUser.role);
+    if (!isAdminOrExaminer) {
+      const settings = await codingExamRepo.getSettings(submission.examId);
+      if (!settings?.showScoresToCandidate && submission.submissionType === "submit") {
+        return {
+          scoresHidden: true,
+          submission: maskSubmissionForCandidate(submission),
+          results: [],
+        };
+      }
+    }
+
     const rawResults = await codingAttemptRepo.findSubmissionResults(submission._id);
 
     // Strictly redact hidden test case outputs/errors for candidates
-    const isAdminOrExaminer = ["admin", "examiner"].includes(authUser.role);
     const sanitizedResults = rawResults.map((r) => {
       if (r.isHidden && !isAdminOrExaminer) {
         return {
@@ -1080,18 +1187,28 @@ class CodingCandidateService {
     const attempt = await codingAttemptRepo.findAttemptById(attemptId);
     this.assertAttemptOwnership(attempt, authUser);
 
-    // Idempotent duplicate submission handling
-    if (attempt.status === "submitted") {
-      return { attempt, alreadySubmitted: true };
-    }
-    if (attempt.isTerminated || attempt.status === "terminated") {
-      throw new AppError("Terminated attempts cannot be re-submitted.", 403);
-    }
-
     const [exam, settings] = await Promise.all([
       codingExamRepo.findById(attempt.examId),
       codingExamRepo.getSettings(attempt.examId),
     ]);
+
+    const showScoresToCandidate = Boolean(settings?.showScoresToCandidate);
+    const sanitizeAttemptForCandidate = (doc) => {
+      if (!doc || showScoresToCandidate) return doc;
+      return {
+        ...doc,
+        totalScore: null,
+        scoresHidden: true,
+      };
+    };
+
+    // Idempotent duplicate submission handling
+    if (attempt.status === "submitted") {
+      return { attempt: sanitizeAttemptForCandidate(attempt), alreadySubmitted: true, scoresHidden: !showScoresToCandidate };
+    }
+    if (attempt.isTerminated || attempt.status === "terminated") {
+      throw new AppError("Terminated attempts cannot be re-submitted.", 403);
+    }
 
     const now = new Date();
     const expired = now.getTime() >= new Date(attempt.expiresAt).getTime();
@@ -1121,10 +1238,16 @@ class CodingCandidateService {
 
     if (!claimed) {
       const latest = await codingAttemptRepo.findAttemptById(attemptId);
-      return { attempt: latest, alreadySubmitted: true };
+      const latestSubs = await codingAttemptRepo.findSubmissionsByAttempt(attemptId);
+      const syncedScore = aggregateAttemptScore(latestSubs, settings?.submissionAggregation || "best");
+      const syncedAttempt =
+        latest && syncedScore > Number(latest.totalScore || 0)
+          ? await codingAttemptRepo.updateAttemptById(attemptId, { totalScore: syncedScore })
+          : latest;
+      return { attempt: sanitizeAttemptForCandidate(syncedAttempt), alreadySubmitted: true, scoresHidden: !showScoresToCandidate };
     }
 
-    return { attempt: claimed, alreadySubmitted: false };
+    return { attempt: sanitizeAttemptForCandidate(claimed), alreadySubmitted: false, scoresHidden: !showScoresToCandidate };
   }
 }
 

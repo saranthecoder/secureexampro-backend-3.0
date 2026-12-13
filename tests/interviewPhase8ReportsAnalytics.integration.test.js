@@ -265,7 +265,33 @@ describe("Phase 8 — Final Student Performance Report & Admin Analytics", () =>
       answerQ2: "An index makes queries faster.",
     });
 
-    // 2. Verify persisted Student Report fields
+    // 2. Verify unreleased gating first, then template release, then persisted Student Report fields
+    const preReleaseBlocked = await fetch(`${BASE_URL}/candidate/sessions/${sessionIdA}/report`, {
+      headers: { Authorization: `Bearer ${stAToken}`, "x-exam-session-id": `tabA_${RUN_ID}` },
+    });
+    assert.equal(preReleaseBlocked.status, 403);
+
+    const preReleaseListRes = await fetch(`${BASE_URL}/candidate/reports`, {
+      headers: { Authorization: `Bearer ${stAToken}` },
+    });
+    assert.equal(preReleaseListRes.status, 200);
+    const preReleaseListJson = await preReleaseListRes.json();
+    const pendingRow = (preReleaseListJson.reports || []).find(
+      (r) => String(r.sessionId) === String(sessionIdA)
+    );
+    assert.ok(pendingRow);
+    assert.equal(pendingRow.isReleasedToCandidate, false);
+    assert.equal(pendingRow.totalScore, null);
+
+    const tplReleaseRes = await fetch(`${BASE_URL}/admin/templates/${templateId}/release-results`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${exAToken}` },
+      body: JSON.stringify({ isResultReleased: true }),
+    });
+    assert.equal(tplReleaseRes.status, 200);
+    const tplReleaseJson = await tplReleaseRes.json();
+    assert.equal(tplReleaseJson.isResultReleased, true);
+
     const stARepRes = await fetch(`${BASE_URL}/candidate/sessions/${sessionIdA}/report`, {
       headers: { Authorization: `Bearer ${stAToken}`, "x-exam-session-id": `tabA_${RUN_ID}` },
     });
@@ -335,6 +361,19 @@ describe("Phase 8 — Final Student Performance Report & Admin Analytics", () =>
     assert.ok(ovJson.summary.highestScorePercentage > ovJson.summary.lowestScorePercentage);
     assert.ok(ovJson.topicPerformance.length >= 2);
     assert.equal(ovJson.questionAnalytics.length, 2);
+
+    const tplMeta = (ovJson.templates || []).find((t) => String(t._id) === String(templateId));
+    assert.equal(tplMeta?.isResultReleased, true);
+    assert.equal(tplMeta?.totalReports, 2);
+    assert.equal(tplMeta?.emailedCount, 0);
+    assert.equal(ovJson.candidateReports[0].isEmailed, false);
+
+    // Email dispatch cleanly validates deliverable vs synthetic .local test addresses
+    const mailRejectRes = await fetch(`${BASE_URL}/admin/reports/${sessionIdA}/send-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${exAToken}` },
+    });
+    assert.equal(mailRejectRes.status, 400);
 
     // Examiner B sees 0 templates in overview (strict permission scoping)
     const exBOvRes = await fetch(`${BASE_URL}/admin/analytics/overview`, {

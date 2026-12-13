@@ -143,6 +143,7 @@ describe("Phase 3 — AI Interviewer Conversation Engine Integration Tests", () 
         passingMarks: 10,
         sequenceMode: "fixed",
         allowFollowUpQuestions: true,
+        isResultReleased: true,
         maxAnswerDurationSeconds: 120,
         instructions: "Answer clearly after each prompt.",
         questionSequence: [

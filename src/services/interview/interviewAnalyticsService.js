@@ -7,6 +7,114 @@ const InterviewResponse = require("../../models/interview/InterviewResponse");
 const InterviewEvaluation = require("../../models/interview/InterviewEvaluation");
 const interviewEngineService = require("./interviewEngineService");
 const { buildInterviewReportPdfBuffer } = require("./pdfReportBuilder");
+const { sendMail, isValidDeliverableEmail } = require("../../config/mail");
+const {
+  getQaStaffEmailSet,
+  isQaStaffEmail,
+  buildQaEmailExclusionList,
+} = require("../../utils/qaFilter");
+
+const escapeHtml = (value = "") =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const buildInterviewScorecardEmailHtml = (report) => {
+  const pct = Number(report.percentage || 0);
+  const pa = report.performanceAnalysis || {};
+  const qResults = Array.isArray(report.questionWiseResults) ? report.questionWiseResults : [];
+
+  const questionRows = qResults
+    .map((q) => {
+      const matched = (q.matchedConcepts || []).slice(0, 4).map((c) => escapeHtml(c)).join(", ");
+      const missing = (q.missingConcepts || []).slice(0, 4).map((c) => escapeHtml(c)).join(", ");
+      return `
+        <tr>
+          <td style="padding:12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+            <div style="font-weight:700;color:#0f172a;font-size:13px;">Q${Number(q.order || 0)}. ${escapeHtml(q.title)}</div>
+            <div style="color:#64748b;font-size:11px;margin-top:2px;">Topic: ${escapeHtml(q.category || report.interviewCategory || "Technical")}</div>
+            ${q.feedbackSummary ? `<div style="margin-top:6px;font-size:12px;color:#334155;">${escapeHtml(q.feedbackSummary)}</div>` : ""}
+            ${matched ? `<div style="margin-top:5px;font-size:11px;color:#047857;"><strong>Demonstrated:</strong> ${matched}</div>` : ""}
+            ${missing ? `<div style="margin-top:3px;font-size:11px;color:#b45309;"><strong>Review:</strong> ${missing}</div>` : ""}
+          </td>
+          <td style="padding:12px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top;font-size:13px;font-weight:800;color:#0f172a;white-space:nowrap;">
+            ${Number(q.awardedMarks || 0)} / ${Number(q.maxMarks || 10)}
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  const recBg = report.passed ? "#ecfdf5" : "#fffbeb";
+  const recColor = report.passed ? "#047857" : "#b45309";
+  const recBorder = report.passed ? "#a7f3d0" : "#fde68a";
+
+  return `
+  <!DOCTYPE html>
+  <html>
+    <body style="margin:0;padding:24px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <div style="max-width:720px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #cbd5e1;box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+        <div style="background:linear-gradient(135deg,#1e1b4b,#312e81);padding:24px 28px;color:#ffffff;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#c7d2fe;font-weight:700;">Secure Exam Pro • Saru AI Voice Interview Scorecard</div>
+          <h1 style="margin:6px 0 4px;font-size:22px;font-weight:800;">${escapeHtml(report.interviewTitle || "AI Technical Interview")}</h1>
+          <div style="font-size:13px;color:#e0e7ff;">Interview Code: <strong style="color:#ffffff;">${escapeHtml(report.interviewCode || "")}</strong> • ${escapeHtml(report.interviewCategory || "Technical")}</div>
+        </div>
+
+        <div style="padding:24px 28px;">
+          <p style="margin:0 0 18px;font-size:14px;color:#334155;">
+            Hello <strong>${escapeHtml(report.candidateName || report.candidateEmail)}</strong>${report.registerId ? ` (<span style="font-family:monospace;">${escapeHtml(report.registerId)}</span>)` : ""}, your Saru AI Voice Interview evaluation report is summarized below.
+          </p>
+
+          <table style="width:100%;border-collapse:separate;border-spacing:10px 0;margin:0 -10px 20px;">
+            <tr>
+              <td style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:12px;padding:14px;text-align:center;width:33.3%;">
+                <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#4f46e5;">Score Obtained</div>
+                <div style="font-size:22px;font-weight:900;color:#1e1b4b;margin-top:4px;">${Number(report.totalScore || 0)} / ${Number(report.maxScore || 0)}</div>
+              </td>
+              <td style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:14px;text-align:center;width:33.3%;">
+                <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;">Overall Percentage</div>
+                <div style="font-size:22px;font-weight:900;color:#0f172a;margin-top:4px;">${pct.toFixed(1)}%</div>
+              </td>
+              <td style="background:${recBg};border:1px solid ${recBorder};border-radius:12px;padding:14px;text-align:center;width:33.3%;">
+                <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:${recColor};">Recommendation</div>
+                <div style="font-size:18px;font-weight:900;color:${recColor};margin-top:6px;">${escapeHtml(report.recommendation || "Evaluated")}</div>
+              </td>
+            </tr>
+          </table>
+
+          <div style="margin-bottom:20px;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;font-size:12px;color:#334155;line-height:1.6;">
+            <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#475569;margin-bottom:6px;">5-Axis Competency Snapshot</div>
+            Technical Knowledge: <strong>${Number(pa.technicalKnowledge ?? 0)}%</strong> •
+            Conceptual Understanding: <strong>${Number(pa.conceptualUnderstanding ?? 0)}%</strong> •
+            Completeness: <strong>${Number(pa.answerCompleteness ?? 0)}%</strong> •
+            Clarity: <strong>${Number(pa.communicationClarity ?? 0)}%</strong> •
+            Problem Solving: <strong>${Number(pa.problemSolvingExplanation ?? 0)}%</strong>
+            ${report.overallFeedback ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;">${escapeHtml(report.overallFeedback)}</div>` : ""}
+          </div>
+
+          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:#475569;margin-bottom:10px;">Question-Wise Evaluation &amp; Feedback</div>
+          <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+            <thead>
+              <tr style="background:#f8fafc;text-align:left;font-size:11px;text-transform:uppercase;color:#475569;">
+                <th style="padding:10px 12px;border-bottom:1px solid #e2e8f0;">Question &amp; Examiner Notes</th>
+                <th style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;">Marks</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${questionRows || `<tr><td colspan="2" style="padding:16px;text-align:center;color:#64748b;font-size:13px;">No evaluated interview questions recorded.</td></tr>`}
+            </tbody>
+          </table>
+
+          <p style="margin:18px 0 0;font-size:11px;color:#94a3b8;text-align:center;">
+            Questions Answered: ${Number(report.questionsAnswered || 0)}/${Number(report.questionsTotal || 0)} • Generated by Secure Exam Pro Saru AI Interview Engine
+          </p>
+        </div>
+      </div>
+    </body>
+  </html>`;
+};
 
 class InterviewAnalyticsService {
   async assertReportOrTemplateAccess(templateId, authUser) {
@@ -37,6 +145,8 @@ class InterviewAnalyticsService {
       totalDurationMinutes: 1,
       totalMarks: 1,
       passingMarks: 1,
+      isResultReleased: 1,
+      resultReleasedAt: 1,
       createdBy: 1,
     })
       .sort({ createdAt: -1 })
@@ -48,6 +158,8 @@ class InterviewAnalyticsService {
       title: 1,
       interviewCode: 1,
       category: 1,
+      isResultReleased: 1,
+      resultReleasedAt: 1,
     })
       .sort({ createdAt: -1 })
       .lean();
@@ -96,7 +208,13 @@ class InterviewAnalyticsService {
       reportQuery.generatedAt = dateRange;
     }
 
-    const [sessions, reportsRaw] = await Promise.all([
+    const permittedTemplateIds = allPermittedTemplates.map((t) => t._id);
+    const qaEmailSet = await getQaStaffEmailSet({
+      extraEmails: [authUser?.email, ...scopedTemplates.map((t) => t.createdBy)],
+    });
+    const qaExclusionList = buildQaEmailExclusionList(qaEmailSet);
+
+    const [sessions, reportsRaw, emailStatsRows] = await Promise.all([
       InterviewSession.find(sessionQuery, {
         status: 1,
         templateId: 1,
@@ -114,7 +232,25 @@ class InterviewAnalyticsService {
         .sort({ lastActivityAt: -1 })
         .lean(),
       InterviewReport.find(reportQuery).sort({ generatedAt: -1 }).lean(),
+      permittedTemplateIds.length > 0
+        ? InterviewReport.aggregate([
+            { $match: { templateId: { $in: permittedTemplateIds }, candidateEmail: { $nin: qaExclusionList } } },
+            {
+              $group: {
+                _id: "$templateId",
+                totalReports: { $sum: 1 },
+                emailedCount: { $sum: { $cond: [{ $eq: ["$isEmailed", true] }, 1, 0] } },
+              },
+            },
+          ])
+        : [],
     ]);
+    const emailStatsByTemplate = new Map(
+      emailStatsRows.map((row) => [
+        row._id.toString(),
+        { totalReports: row.totalReports || 0, emailedCount: row.emailedCount || 0 },
+      ])
+    );
 
     const searchLower = String(filters.search || "").trim().toLowerCase();
     const statusFilter = String(filters.status || "all").toLowerCase();
@@ -166,6 +302,10 @@ class InterviewAnalyticsService {
         interviewTitle: r.interviewTitle || tpl?.title || "AI Technical Interview",
         interviewCategory: r.interviewCategory || tpl?.category || "Technical",
         interviewCode: r.interviewCode || tpl?.interviewCode || "",
+        isEmailed: Boolean(r.isEmailed),
+        emailedAt: r.emailedAt || null,
+        emailError: r.emailError || "",
+        isQaTestAttempt: isQaStaffEmail(r.candidateEmail, qaEmailSet),
       };
 
       if (statusFilter === "passed" && !enriched.passed) continue;
@@ -283,7 +423,16 @@ class InterviewAnalyticsService {
       topicPerformance,
       questionAnalytics,
       candidateReports,
-      templates: allPermittedTemplates,
+      templates: allPermittedTemplates.map((t) => {
+        const st = emailStatsByTemplate.get(t._id.toString()) || { totalReports: 0, emailedCount: 0 };
+        return {
+          ...t,
+          isResultReleased: Boolean(t.isResultReleased),
+          resultReleasedAt: t.resultReleasedAt || null,
+          totalReports: st.totalReports,
+          emailedCount: st.emailedCount,
+        };
+      }),
       categories: Array.from(new Set(allPermittedTemplates.map((t) => t.category))).sort(),
     };
   }
@@ -394,6 +543,9 @@ class InterviewAnalyticsService {
         interviewTitle: report.interviewTitle || template.title,
         interviewCategory: report.interviewCategory || template.category,
         interviewCode: report.interviewCode || template.interviewCode,
+        isEmailed: Boolean(report.isEmailed),
+        emailedAt: report.emailedAt || null,
+        emailError: report.emailError || "",
       },
       session: {
         _id: session._id,
@@ -514,6 +666,8 @@ class InterviewAnalyticsService {
       "Communication Clarity (%)": r.performanceAnalysis?.communicationClarity ?? 0,
       "Problem-Solving (%)": r.performanceAnalysis?.problemSolvingExplanation ?? 0,
       "Released To Student": r.isReleasedToCandidate !== false ? "Yes" : "Hidden",
+      "Mail Sent": r.isEmailed ? "Sent" : "Pending",
+      "Mail Sent At": r.emailedAt ? new Date(r.emailedAt).toISOString() : "",
     }));
 
     const topicRows = overview.topicPerformance.map((t) => ({
@@ -556,6 +710,107 @@ class InterviewAnalyticsService {
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       fileName: `ai_interview_analytics_${new Date().toISOString().slice(0, 10)}.xlsx`,
     };
+  }
+
+  async toggleTemplateResultRelease(templateId, isResultReleasedInput, authUser) {
+    const template = await this.assertReportOrTemplateAccess(templateId, authUser);
+    const nextReleased =
+      typeof isResultReleasedInput === "boolean"
+        ? isResultReleasedInput
+        : !Boolean(template.isResultReleased);
+
+    const [updated] = await Promise.all([
+      InterviewTemplate.findByIdAndUpdate(
+        template._id,
+        {
+          $set: {
+            isResultReleased: nextReleased,
+            resultReleasedAt: nextReleased ? new Date() : null,
+          },
+        },
+        { new: true }
+      ).lean(),
+      InterviewReport.updateMany(
+        { templateId: template._id },
+        { $set: { isReleasedToCandidate: nextReleased } }
+      ),
+    ]);
+
+    return {
+      templateId: updated._id,
+      interviewCode: updated.interviewCode,
+      title: updated.title,
+      isResultReleased: Boolean(updated.isResultReleased),
+      resultReleasedAt: updated.resultReleasedAt || null,
+    };
+  }
+
+  async sendCandidateReportEmail(sessionId, authUser) {
+    const { report } = await this.getDetailedReportForAdmin(sessionId, authUser);
+    const recipient = String(report.candidateEmail || "").trim().toLowerCase();
+    const qaEmailSet = await getQaStaffEmailSet({ extraEmails: [authUser?.email] });
+
+    if (isQaStaffEmail(recipient, qaEmailSet)) {
+      throw new AppError(
+        `Admin/Examiner test attempts (${recipient}) are excluded from candidate score emails.`,
+        400
+      );
+    }
+
+    if (!recipient || !isValidDeliverableEmail(recipient)) {
+      await InterviewReport.findOneAndUpdate(
+        { sessionId },
+        { $set: { emailError: "Candidate email address is missing or non-deliverable." } }
+      );
+      throw new AppError("Candidate does not have a valid deliverable email address.", 400);
+    }
+
+    const html = buildInterviewScorecardEmailHtml(report);
+    const subject = `AI Interview Scorecard: ${report.interviewTitle} (${report.interviewCode})`;
+    const textLines = [
+      `Secure Exam Pro - Saru AI Voice Interview Scorecard`,
+      `Interview: ${report.interviewTitle} (${report.interviewCode})`,
+      `Candidate: ${report.candidateName || recipient} (${recipient})`,
+      `Score: ${report.totalScore} / ${report.maxScore} (${report.percentage}%)`,
+      `Recommendation: ${report.recommendation}`,
+      "",
+      ...(report.questionWiseResults || []).map(
+        (q) => `Q${q.order} ${q.title}: ${q.awardedMarks}/${q.maxMarks} — ${q.feedbackSummary || ""}`
+      ),
+    ];
+
+    try {
+      await sendMail({
+        to: recipient,
+        subject,
+        html,
+        text: textLines.join("\n"),
+      });
+
+      const emailedAt = new Date();
+      await InterviewReport.findOneAndUpdate(
+        { sessionId },
+        { $set: { isEmailed: true, emailedAt, emailError: "" } }
+      );
+
+      return {
+        sessionId,
+        recipient,
+        isEmailed: true,
+        emailedAt,
+        interviewCode: report.interviewCode,
+        totalScore: report.totalScore,
+        maxScore: report.maxScore,
+        percentage: report.percentage,
+      };
+    } catch (err) {
+      const msg = err?.message || "Failed to send AI interview scorecard email.";
+      await InterviewReport.findOneAndUpdate(
+        { sessionId },
+        { $set: { emailError: msg } }
+      );
+      throw new AppError(msg, 502);
+    }
   }
 }
 

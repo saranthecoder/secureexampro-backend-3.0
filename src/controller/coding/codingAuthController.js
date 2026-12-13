@@ -8,3 +8,12 @@ exports.issueToken = async (req, res, next) => {
     next(err);
   }
 };
+
+exports.refreshToken = async (req, res, next) => {
+  try {
+    const result = await codingAuthService.refreshToken(req.headers.authorization || "");
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};

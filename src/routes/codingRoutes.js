@@ -8,6 +8,7 @@ const codingCandidateController = require("../controller/coding/codingCandidateC
 
 // ======================== AUTHENTICATION ========================
 router.post("/auth/token", codingAuthController.issueToken);
+router.post("/auth/refresh", codingAuthController.refreshToken);
 
 // ======================== ADMIN & EXAMINER ROUTES ========================
 router.post("/admin/exams", requireAuth, requireRole("admin", "examiner"), codingAdminController.createExam);
@@ -43,6 +44,9 @@ router.get("/admin/attempts/:attemptId/violations", requireAuth, requireRole("ad
 router.patch("/admin/violations/:violationId/review", requireAuth, requireRole("admin", "examiner"), codingAdminController.reviewViolation);
 router.get("/admin/reports/overview", requireAuth, requireRole("admin", "examiner"), codingAdminController.getReportsOverview);
 router.get("/admin/reports/attempts/:attemptId", requireAuth, requireRole("admin", "examiner"), codingAdminController.getCandidateDetailedReport);
+router.post("/admin/attempts/:attemptId/evaluate", requireAuth, requireRole("admin", "examiner"), codingAdminController.evaluateAttempt);
+router.post("/admin/attempts/:attemptId/send-email", requireAuth, requireRole("admin", "examiner"), codingAdminController.sendCandidateReportEmail);
+router.post("/admin/exams/:examId/release-results", requireAuth, requireRole("admin", "examiner"), codingAdminController.toggleResultRelease);
 router.get("/admin/reports/export", requireAuth, requireRole("admin", "examiner"), codingAdminController.exportReportsCsv);
 router.get("/admin/students", requireAuth, requireRole("admin", "examiner"), codingAdminController.listAssignableStudents);
 router.get("/admin/exams/:examId/live-monitor", requireAuth, requireRole("admin", "examiner"), codingAdminController.getLiveExamMonitor);

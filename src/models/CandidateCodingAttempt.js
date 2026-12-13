@@ -67,6 +67,11 @@ const candidateCodingAttemptSchema = new mongoose.Schema(
     submitUnlocked: { type: Boolean, default: false },
     submitUnlockedAt: { type: Date, default: null },
     submitUnlockedBy: { type: String, default: "" },
+    lastEvaluatedAt: { type: Date, default: null },
+    lastEvaluatedBy: { type: String, default: "" },
+    isEmailed: { type: Boolean, default: false },
+    emailedAt: { type: Date, default: null },
+    emailError: { type: String, default: "" },
   },
   { timestamps: true }
 );

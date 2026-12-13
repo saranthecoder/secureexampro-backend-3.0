@@ -78,6 +78,11 @@ const examSchema = new mongoose.Schema({
     }],
     problems: [{
       title: { type: String, default: "Problem 1" },
+      language: { type: String, default: "java" },
+      marks: { type: Number, default: 50 },
+      timeLimitMs: { type: Number, default: 3000 },
+      memoryLimitMb: { type: Number, default: 256 },
+      leetcodeMeta: { type: mongoose.Schema.Types.Mixed, default: null },
       problemStatement: { type: String, default: "" },
       sampleInputOutput: { type: String, default: "" },
       instructions: { type: String, default: "" },

@@ -23,6 +23,8 @@ const codingExamSchema = new mongoose.Schema(
     questionIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "CodingQuestion" }],
     questionsPerCandidate: { type: Number, default: 0, min: 0 },
     totalMarks: { type: Number, default: 0, min: 0 },
+    isResultReleased: { type: Boolean, default: false, index: true },
+    resultReleasedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

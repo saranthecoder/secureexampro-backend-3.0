@@ -48,6 +48,7 @@ exports.studentLogin = async (req, res) => {
 
     return res.json({
       message: "Login successful",
+      token: require("../middleware/codingAuthMiddleware").signAuthToken(user),
       user
     });
   } catch (error) {
@@ -118,7 +119,11 @@ exports.login = async (req, res) => {
       } else if (adminUser.password !== password) {
         return res.status(400).json({ message: "Invalid admin password" });
       }
-      return res.json({ message: "Admin login successful", user: adminUser });
+      return res.json({
+        message: "Admin login successful",
+        token: require("../middleware/codingAuthMiddleware").signAuthToken(adminUser),
+        user: adminUser
+      });
     }
 
     // 2. Database User check (Admin / Examiner / Student)
@@ -131,7 +136,11 @@ exports.login = async (req, res) => {
       if (user.password !== password) {
         return res.status(400).json({ message: "Invalid credentials." });
       }
-      return res.json({ message: "Login successful", user });
+      return res.json({
+        message: "Login successful",
+        token: require("../middleware/codingAuthMiddleware").signAuthToken(user),
+        user
+      });
     }
 
     if (user.role === "student") {

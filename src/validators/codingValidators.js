@@ -385,6 +385,7 @@ function validateSettingsDTO(body) {
     "enableAiProctor",
     "showSampleDetails",
     "showHiddenPassCountOnly",
+    "showScoresToCandidate",
     "autoSubmitOnTimeUp",
     "autoDisqualifyOnMaxViolations",
     "requireAdminSubmitApproval",

@@ -113,11 +113,12 @@ class InterviewCandidateService {
       throw new AppError("Forbidden: this interview is not assigned to your account.", 403);
     }
 
+    const isQaStaff = authUser?.role === "admin" || authUser?.role === "examiner";
     const now = Date.now();
-    if (template.availableFrom && now < new Date(template.availableFrom).getTime()) {
+    if (!isQaStaff && template.availableFrom && now < new Date(template.availableFrom).getTime()) {
       throw new AppError("Interview window has not started yet.", 403);
     }
-    if (template.deadline && now > new Date(template.deadline).getTime()) {
+    if (!isQaStaff && template.deadline && now > new Date(template.deadline).getTime()) {
       throw new AppError("Interview submission deadline has passed.", 403);
     }
 

@@ -137,6 +137,7 @@ describe("Phase 6 — AI Answer Evaluation Engine Integration Tests", () => {
         allowedLanguage: "English",
         totalMarks: 20,
         passingMarks: 12,
+        isResultReleased: true,
         questionSequence: [
           { questionId: question1Id, order: 1, enableFollowUp: false },
           { questionId: question2Id, order: 2, enableFollowUp: false },

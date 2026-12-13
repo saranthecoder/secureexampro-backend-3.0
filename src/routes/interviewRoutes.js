@@ -46,6 +46,8 @@ router.get("/admin/analytics/compare", requireAuth, requireRole("admin", "examin
 router.get("/admin/analytics/export", requireAuth, requireRole("admin", "examiner"), interviewAdminController.exportAnalytics);
 router.get("/admin/reports/:sessionId", requireAuth, requireRole("admin", "examiner"), interviewAdminController.getDetailedAdminReport);
 router.patch("/admin/reports/:sessionId/release", requireAuth, requireRole("admin", "examiner"), interviewAdminController.toggleReportRelease);
+router.post("/admin/reports/:sessionId/send-email", requireAuth, requireRole("admin", "examiner"), interviewAdminController.sendCandidateReportEmail);
+router.post("/admin/templates/:templateId/release-results", requireAuth, requireRole("admin", "examiner"), interviewAdminController.toggleTemplateResultRelease);
 router.get("/admin/reports/:sessionId/pdf", requireAuth, requireRole("admin", "examiner"), interviewAdminController.downloadAdminReportPdf);
 router.post("/admin/sessions/:sessionId/terminate", requireAuth, requireRole("admin", "examiner"), interviewAdminController.terminateActiveSession);
 router.post("/admin/templates/:templateId/reset-test-attempt", requireAuth, requireRole("admin", "examiner"), interviewAdminController.resetTestAttempt);

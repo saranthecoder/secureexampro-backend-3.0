@@ -129,6 +129,12 @@ class CodingAttemptRepository {
     return CodingSubmissionResult.insertMany(results, { ordered: true });
   }
 
+  async replaceSubmissionResults(submissionId, results) {
+    await CodingSubmissionResult.deleteMany({ submissionId });
+    if (!results || results.length === 0) return [];
+    return CodingSubmissionResult.insertMany(results, { ordered: true });
+  }
+
   async findSubmissionResults(submissionId) {
     return CodingSubmissionResult.find({ submissionId }).sort({ isHidden: 1, createdAt: 1 }).lean();
   }

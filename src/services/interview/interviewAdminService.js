@@ -2,6 +2,8 @@ const AppError = require("../../utils/AppError");
 const User = require("../../models/User");
 const InterviewEvaluation = require("../../models/interview/InterviewEvaluation");
 const InterviewSession = require("../../models/interview/InterviewSession");
+const InterviewReport = require("../../models/interview/InterviewReport");
+const { getQaStaffEmailSet, buildQaEmailExclusionList } = require("../../utils/qaFilter");
 const categoryRepo = require("../../repositories/interview/interviewCategoryRepository");
 const questionRepo = require("../../repositories/interview/interviewQuestionRepository");
 const templateRepo = require("../../repositories/interview/interviewTemplateRepository");
@@ -220,13 +222,55 @@ class InterviewAdminService {
 
   async listTemplates(query = {}, authUser) {
     const createdBy = authUser.role === "admin" ? "" : authUser.email;
-    return templateRepo.findAllForAdmin({
+    const templates = await templateRepo.findAllForAdmin({
       createdBy,
       category: query.category || "ALL",
       difficulty: query.difficulty || "ALL",
       status: query.status || "ALL",
       search: query.search || "",
     });
+    if (!templates || templates.length === 0) return [];
+
+    const qaEmailSet = await getQaStaffEmailSet({
+      extraEmails: [authUser?.email, ...templates.map((t) => t.createdBy)],
+    });
+    const qaExclusionList = buildQaEmailExclusionList(qaEmailSet);
+    const templateIds = templates.map((t) => t._id);
+    const mailRows = await InterviewReport.aggregate([
+      {
+        $match: {
+          templateId: { $in: templateIds },
+          candidateEmail: { $nin: qaExclusionList },
+        },
+      },
+      {
+        $group: {
+          _id: "$templateId",
+          totalResults: { $sum: 1 },
+          emailedCount: { $sum: { $cond: [{ $eq: ["$isEmailed", true] }, 1, 0] } },
+        },
+      },
+    ]);
+
+    const mailMap = new Map(
+      mailRows.map((row) => [
+        row._id.toString(),
+        {
+          totalResults: row.totalResults || 0,
+          emailedCount: row.emailedCount || 0,
+          pendingCount: Math.max(0, (row.totalResults || 0) - (row.emailedCount || 0)),
+        },
+      ])
+    );
+
+    return templates.map((tpl) => ({
+      ...tpl,
+      mailStats: mailMap.get(tpl._id.toString()) || {
+        totalResults: 0,
+        emailedCount: 0,
+        pendingCount: 0,
+      },
+    }));
   }
 
   async getTemplateDetails(templateId, authUser) {

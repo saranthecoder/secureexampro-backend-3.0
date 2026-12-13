@@ -99,7 +99,10 @@ const interviewReportSchema = new mongoose.Schema(
     studyRecommendations: [{ type: String }],
     overallFeedback: { type: String, default: "" },
     questionWiseResults: { type: [questionWiseResultSchema], default: [] },
-    isReleasedToCandidate: { type: Boolean, default: true },
+    isReleasedToCandidate: { type: Boolean, default: false },
+    isEmailed: { type: Boolean, default: false },
+    emailedAt: { type: Date, default: null },
+    emailError: { type: String, default: "" },
     generatedAt: { type: Date, default: Date.now },
   },
   { timestamps: true }

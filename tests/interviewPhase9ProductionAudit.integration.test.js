@@ -148,6 +148,7 @@ describe("Phase 9 — AI Voice Interview Complete Integration, Security, Recover
         totalMarks: 30,
         passingMarks: 15,
         allowedAttempts: 2,
+        isResultReleased: true,
         assignedCandidates: students.map((s) => s.email),
         questionSequence: createdQuestionIds.map((qId, idx) => ({
           questionId: qId,

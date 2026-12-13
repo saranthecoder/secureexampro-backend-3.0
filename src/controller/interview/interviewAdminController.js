@@ -328,6 +328,33 @@ exports.toggleReportRelease = async (req, res, next) => {
   }
 };
 
+exports.toggleTemplateResultRelease = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.templateId, "templateId");
+    const result = await interviewAnalyticsService.toggleTemplateResultRelease(
+      req.params.templateId,
+      req.body?.isResultReleased,
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.sendCandidateReportEmail = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.sessionId, "sessionId");
+    const result = await interviewAnalyticsService.sendCandidateReportEmail(
+      req.params.sessionId,
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
 exports.downloadAdminReportPdf = async (req, res, next) => {
   try {
     assertObjectId(req.params.sessionId, "sessionId");

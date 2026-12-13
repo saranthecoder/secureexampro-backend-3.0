@@ -26,6 +26,8 @@ const {
   completeCodingExam,
   closeAllCodingPapers,
   updatePaperCodeManualMarks,
+  evaluatePaperCodeCandidate,
+  evaluateAllPaperCodeCandidates,
   getStudentReports,
   toggleResultRelease,
   sendScores,
@@ -70,6 +72,8 @@ router.post("/coding/toggle-ide-access/:examCode/:email", toggleLocalIdeAccess);
 router.post("/coding/complete-exam/:examCode/:email", completeCodingExam);
 router.post("/coding/close-all/:examCode", closeAllCodingPapers);
 router.put("/paper-code/manual-marks/:examCode/:email", updatePaperCodeManualMarks);
+router.post("/paper-code/evaluate/:examCode/:email", evaluatePaperCodeCandidate);
+router.post("/paper-code/evaluate-all/:examCode", evaluateAllPaperCodeCandidates);
 router.get("/paper-pdf/:examCode/:setName", getPaperCodePdf);
 
 // 🔥 Student fetch questions

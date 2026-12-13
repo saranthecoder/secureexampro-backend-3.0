@@ -38,7 +38,6 @@ class InterviewSessionRepository {
   async findReportsForCandidate(candidateEmail) {
     return InterviewReport.find({
       candidateEmail: candidateEmail.toLowerCase().trim(),
-      isReleasedToCandidate: true,
     })
       .sort({ generatedAt: -1 })
       .lean();

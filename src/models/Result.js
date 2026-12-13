@@ -19,20 +19,43 @@ const resultSchema = new mongoose.Schema({
   },
   answers: [{
     questionId: mongoose.Schema.Types.ObjectId,
-    selectedOption: String
+    selectedOption: String,
+    timeSpent: { type: Number, default: 0 }
   }],
 
   codeSubmissions: [{
+    questionIndex: { type: Number, default: 0 },
     questionId: String,
-    language: String,
-    code: String,
+    questionTitle: { type: String, default: "" },
+    language: { type: String, default: "java" },
+    code: { type: String, default: "" },
+    verdict: { type: String, default: "PENDING" },
+    compileError: { type: String, default: "" },
+    runtimeError: { type: String, default: "" },
+    executionTimeMs: { type: Number, default: 0 },
+    provider: { type: String, default: "" },
     openTestCasesPassed: { type: Number, default: 0 },
     openTestCasesTotal: { type: Number, default: 0 },
     hiddenTestCasesPassed: { type: Number, default: 0 },
     hiddenTestCasesTotal: { type: Number, default: 0 },
     totalTestCasesPassed: { type: Number, default: 0 },
     totalTestCasesCount: { type: Number, default: 0 },
-    scoreAwarded: { type: Number, default: 0 }
+    scoreAwarded: { type: Number, default: 0 },
+    maxMarks: { type: Number, default: 0 },
+    evaluatedAt: { type: Date, default: null },
+    testCaseResults: [{
+      caseNumber: Number,
+      isHidden: Boolean,
+      passed: Boolean,
+      status: String,
+      input: String,
+      expectedOutput: String,
+      actualOutput: String,
+      errorOutput: String,
+      marksAwarded: Number,
+      maxMarks: Number,
+      executionTimeMs: Number
+    }]
   }],
 
   score: {
@@ -96,6 +119,14 @@ const resultSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  faceTurnTerminated: {
+    type: Boolean,
+    default: false
+  },
+  terminatedByAdmin: {
+    type: Boolean,
+    default: false
+  },
 
   isEmailed: {
     type: Boolean,
@@ -133,6 +164,14 @@ const resultSchema = new mongoose.Schema({
   manuallyCorrected: {
     type: Boolean,
     default: false
+  },
+  isCompilerEvaluated: {
+    type: Boolean,
+    default: false
+  },
+  evaluatedAt: {
+    type: Date,
+    default: null
   },
   submittedAt: Date
 

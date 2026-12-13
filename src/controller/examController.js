@@ -3,6 +3,13 @@ const Exam = require("../models/Exam");
 const Result = require("../models/Result");
 const XLSX = require("xlsx");
 const fs = require("fs");
+const { getQaStaffEmailSet, isQaStaffEmail, buildQaEmailExclusionList } = require("../utils/qaFilter");
+const {
+  computeSetMaxMarks,
+  sanitizeQuestionSetsForStudent,
+  normalizeSubmittedPaperAnswers,
+  evaluateSinglePaperCodeCandidate,
+} = require("../services/paperCodeEvaluationService");
 
 const activeSubmissions = new Set();
 const lobbyAdmissions = new Map();
@@ -275,6 +282,96 @@ exports.createExam = async (req, res) => {
   }
 };
 
+const MAIL_STATS_CACHE = new Map();
+const MAIL_STATS_TTL_MS = 60 * 1000;
+
+function invalidateExamMailStatsCache(examCode) {
+  if (!examCode) return;
+  MAIL_STATS_CACHE.delete(String(examCode).trim().toUpperCase());
+}
+
+// Attach per-exam scorecard email delivery counts from existing *_results collections
+async function attachMailStatsToExams(exams) {
+  if (!Array.isArray(exams) || exams.length === 0) return exams;
+  try {
+    const now = Date.now();
+    const staleExams = [];
+    for (const exam of exams) {
+      const cacheKey = String(exam.examCode || "").trim().toUpperCase();
+      const cached = MAIL_STATS_CACHE.get(cacheKey);
+      if (cached && now - cached.cachedAt < MAIL_STATS_TTL_MS) {
+        exam.mailStats = cached.data;
+      } else {
+        staleExams.push(exam);
+      }
+    }
+
+    if (staleExams.length === 0) return exams;
+
+    const cols = await mongoose.connection.db.listCollections({}, { nameOnly: true }).toArray();
+    const resultColMap = new Map();
+    for (const c of cols) {
+      if (typeof c?.name === "string" && c.name.toLowerCase().endsWith("_results")) {
+        resultColMap.set(c.name.toLowerCase(), c.name);
+      }
+    }
+
+    const qaSet = await getQaStaffEmailSet({
+      extraEmails: staleExams.map((e) => e.createdBy),
+    });
+    const qaExclusionList = buildQaEmailExclusionList(qaSet);
+
+    await Promise.all(
+      staleExams.map(async (exam) => {
+        const cacheKey = String(exam.examCode || "").trim().toUpperCase();
+        const key = `${String(exam.examCode || "").trim()}_results`.toLowerCase();
+        const colName = resultColMap.get(key);
+        if (!colName) {
+          const empty = { totalResults: 0, emailedCount: 0, pendingCount: 0, lastEmailedAt: null };
+          exam.mailStats = empty;
+          MAIL_STATS_CACHE.set(cacheKey, { data: empty, cachedAt: now });
+          return;
+        }
+        try {
+          const [agg] = await mongoose.connection
+            .collection(colName)
+            .aggregate([
+              {
+                $match: {
+                  studentEmail: { $nin: qaExclusionList },
+                },
+              },
+              {
+                $group: {
+                  _id: null,
+                  totalResults: { $sum: 1 },
+                  emailedCount: { $sum: { $cond: [{ $eq: ["$isEmailed", true] }, 1, 0] } },
+                  lastEmailedAt: { $max: "$emailedAt" },
+                },
+              },
+            ])
+            .toArray();
+          const totalResults = agg?.totalResults || 0;
+          const emailedCount = agg?.emailedCount || 0;
+          const stats = {
+            totalResults,
+            emailedCount,
+            pendingCount: Math.max(0, totalResults - emailedCount),
+            lastEmailedAt: agg?.lastEmailedAt || null,
+          };
+          exam.mailStats = stats;
+          MAIL_STATS_CACHE.set(cacheKey, { data: stats, cachedAt: now });
+        } catch {
+          exam.mailStats = { totalResults: 0, emailedCount: 0, pendingCount: 0, lastEmailedAt: null };
+        }
+      })
+    );
+  } catch (err) {
+    console.warn("attachMailStatsToExams warning:", err.message);
+  }
+  return exams;
+}
+
 // 🔥 GET ALL EXAMS (Filtered by createdBy for Examiners)
 exports.getAllExams = async (req, res) => {
   try {
@@ -342,6 +439,8 @@ exports.getAllExams = async (req, res) => {
         }
       ]);
 
+      await attachMailStatsToExams(exams);
+
       return res.status(200).json({
         success: true,
         count: exams.length,
@@ -350,6 +449,7 @@ exports.getAllExams = async (req, res) => {
     }
 
     const exams = await Exam.find(filter).sort({ createdAt: -1 }).lean();
+    await attachMailStatsToExams(exams);
 
     res.status(200).json({
       success: true,
@@ -399,8 +499,11 @@ exports.getExamByCode = async (req, res) => {
       return res.status(404).json({ message: "Exam not found" });
 
     const now = new Date();
+    const cleanEmail = email ? email.toString().toLowerCase().trim() : "";
+    const qaSet = await getQaStaffEmailSet({ extraEmails: [exam.createdBy] });
+    const isQaTester = Boolean(cleanEmail) && isQaStaffEmail(cleanEmail, qaSet);
 
-    if (now > exam.endTime)
+    if (!isQaTester && now > exam.endTime)
       return res.status(400).json({ message: "Exam ended" });
 
     const hasNegativeMarking = exam.questions.some((q) => (q.negativeMarks || 0) > 0);
@@ -413,8 +516,8 @@ exports.getExamByCode = async (req, res) => {
     const startTimeMs = new Date(exam.startTime).getTime();
     const nowMs = now.getTime();
 
-    // If not started yet, return metadata only (empty questions array)
-    if (nowMs < startTimeMs) {
+    // If not started yet (and not an Admin/Examiner QA test run), return metadata only
+    if (!isQaTester && nowMs < startTimeMs) {
       return res.json({
         title: exam.title,
         duration: exam.duration,
@@ -443,8 +546,6 @@ exports.getExamByCode = async (req, res) => {
     // ===============================
     // 🔥 DYNAMIC COLLECTION CHECK
     // ===============================
-    const cleanEmail = email ? email.toString().toLowerCase().trim() : "";
-
     if (cleanEmail) {
       const collectionName = `${exam.examCode.toUpperCase()}_results`;
       const resultCollection = mongoose.connection.collection(collectionName);
@@ -500,7 +601,7 @@ exports.getExamByCode = async (req, res) => {
             maxTabSwitches: exam.maxTabSwitches || 3,
             maxFullScreenExits: exam.maxFullScreenExits || 3,
             assessmentType: exam.assessmentType || "standard",
-            questionSets: exam.questionSets || [],
+            questionSets: sanitizeQuestionSetsForStudent(exam.questionSets || []),
             hasNegativeMarking,
             maxNegativeMark,
             serverTime: now
@@ -564,7 +665,7 @@ exports.getExamByCode = async (req, res) => {
       maxTabSwitches: exam.maxTabSwitches || 3,
       maxFullScreenExits: exam.maxFullScreenExits || 3,
       assessmentType: exam.assessmentType || "standard",
-      questionSets: exam.questionSets || [],
+      questionSets: sanitizeQuestionSetsForStudent(exam.questionSets || []),
       hasNegativeMarking,
       maxNegativeMark,
       serverTime: now
@@ -584,6 +685,8 @@ exports.submitExam = async (req, res) => {
   try {
     const {
       answers = [],
+      codeSubmissions = [],
+      assignedSet = "",
       studentName = "",
       studentRollNumber = "",
       terminated = false,
@@ -604,79 +707,9 @@ exports.submitExam = async (req, res) => {
       return res.status(404).json({ message: "Exam not found" });
 
     const collectionName = `${examCode.toUpperCase()}_results`;
-
-    const resultSchema = new mongoose.Schema({
-      studentName: {
-        type: String,
-        required: true
-      },
-      studentEmail: String,
-      studentRollNumber: {
-        type: String,
-        default: ""
-      },
-      answers: [{
-        questionId: mongoose.Schema.Types.ObjectId,
-        selectedOption: String,
-        timeSpent: {
-          type: Number,
-          default: 0
-        }
-      }],
-      score: Number,
-      positiveMarks: Number,
-      negativeMarks: Number,
-      totalMarks: Number,
-      terminated: {
-        type: Boolean,
-        default: false
-      },
-      tabSwitched: {
-        type: Boolean,
-        default: false
-      },
-      tabSwitchCount: {
-        type: Number,
-        default: 0
-      },
-      faceWarningCount: {
-        type: Number,
-        default: 0
-      },
-      noiseWarningCount: {
-        type: Number,
-        default: 0
-      },
-      internetIssueCount: {
-        type: Number,
-        default: 0
-      },
-      fullScreenExitCount: {
-        type: Number,
-        default: 0
-      },
-      screenShareViolationCount: {
-        type: Number,
-        default: 0
-      },
-      faceTurnTerminated: {
-        type: Boolean,
-        default: false
-      },
-      terminatedByAdmin: {
-        type: Boolean,
-        default: false
-      },
-      isEmailed: {
-        type: Boolean,
-        default: false
-      },
-      submittedAt: Date
-    }, { timestamps: true });
-
     const DynamicResult =
       mongoose.models[collectionName] ||
-      mongoose.model(collectionName, resultSchema, collectionName);
+      mongoose.model(collectionName, Result.schema, collectionName);
 
     // 🔥 Check if already submitted in DB -> Return 200 OK so client marks as completed cleanly
     if (studentEmail) {
@@ -709,8 +742,30 @@ exports.submitExam = async (req, res) => {
     let totalMarks = 0;
 
     const safeAnswers = Array.isArray(answers) ? answers : [];
+    const isPaperCodeSubmission =
+      exam.assessmentType === "paper_code" || exam.assessmentType === "coding_hybrid";
 
-    if (exam.questions && Array.isArray(exam.questions) && exam.questions.length > 0) {
+    const cleanStudentEmail = String(studentEmail || "").toLowerCase().trim();
+    const candKeyForSubmit = `${examCode.toUpperCase()}-${cleanStudentEmail}`;
+    const activeMeta = activeCandidates[candKeyForSubmit] || {};
+    const resolvedAssignedSet = String(assignedSet || activeMeta.assignedSet || "").trim();
+
+    let normalizedPaperSubmissions = [];
+    if (isPaperCodeSubmission) {
+      const incomingDrafts =
+        Array.isArray(codeSubmissions) && codeSubmissions.length > 0
+          ? codeSubmissions
+          : activeMeta?.paperDrafts?.codeSubmissions || [];
+      normalizedPaperSubmissions = normalizeSubmittedPaperAnswers(
+        exam,
+        resolvedAssignedSet,
+        incomingDrafts
+      );
+      totalMarks = computeSetMaxMarks(exam, resolvedAssignedSet);
+      score = 0;
+      positiveMarks = 0;
+      negativeMarksObtained = 0;
+    } else if (exam.questions && Array.isArray(exam.questions) && exam.questions.length > 0) {
       exam.questions.forEach(q => {
         const questionMaxMarks = q.marks || 0;
         const questionNegMarks = q.negativeMarks || 0;
@@ -774,10 +829,16 @@ exports.submitExam = async (req, res) => {
 
     await DynamicResult.create({
       examCode: examCode.toUpperCase(),
-      studentName,
-      studentEmail,
+      studentName: studentName || (cleanStudentEmail ? cleanStudentEmail.split("@")[0] : "Candidate"),
+      studentEmail: cleanStudentEmail || studentEmail,
       studentRollNumber,
-      answers,
+      answers: isPaperCodeSubmission ? [] : answers,
+      codeSubmissions: isPaperCodeSubmission ? normalizedPaperSubmissions : [],
+      assessmentType: exam.assessmentType || "standard",
+      assignedSet: resolvedAssignedSet,
+      codingPhase: isPaperCodeSubmission ? "completed" : "lobby",
+      manuallyCorrected: false,
+      isCompilerEvaluated: false,
       score,
       positiveMarks,
       negativeMarks: negativeMarksObtained,
@@ -795,6 +856,7 @@ exports.submitExam = async (req, res) => {
       isEmailed: false,
       submittedAt: new Date()
     });
+    invalidateExamMailStatsCache(examCode.toUpperCase());
 
     if (studentEmail) {
       activeSubmissions.delete(lockKey);
@@ -849,10 +911,22 @@ exports.submitExam = async (req, res) => {
 exports.getExamResults = async (req, res) => {
   try {
     const { examCode } = req.params;
-    const collectionName = `${examCode.toUpperCase()}_results`;
+    const cleanCode = String(examCode || "").trim().toUpperCase();
+    const collectionName = `${cleanCode}_results`;
     const resultCollection = mongoose.connection.collection(collectionName);
-    const results = await resultCollection.find().toArray();
-    res.json(results);
+    const [exam, results] = await Promise.all([
+      Exam.findOne({ examCode: cleanCode }).select("createdBy").lean(),
+      resultCollection.find().toArray(),
+    ]);
+    const qaSet = await getQaStaffEmailSet({
+      extraEmails: [exam?.createdBy, req.user?.email],
+    });
+    res.json(
+      results.map((r) => ({
+        ...r,
+        isQaTestAttempt: isQaStaffEmail(r.studentEmail, qaSet),
+      }))
+    );
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -980,7 +1054,7 @@ const recalculateResultsForExam = async (exam) => {
 exports.updateExam = async (req, res) => {
   try {
     const { id } = req.params;
-    const { title, duration, startTime, endTime, questions } = req.body;
+    const { title, duration, startTime, endTime, questions, questionSets } = req.body;
     const updateData = {};
     
     if (title !== undefined) updateData.title = title;
@@ -988,6 +1062,7 @@ exports.updateExam = async (req, res) => {
     if (startTime !== undefined) updateData.startTime = startTime ? new Date(startTime) : undefined;
     if (endTime !== undefined) updateData.endTime = endTime ? new Date(endTime) : undefined;
     if (questions !== undefined) updateData.questions = questions;
+    if (questionSets !== undefined) updateData.questionSets = questionSets;
 
     const exam = await Exam.findByIdAndUpdate(
       id,
@@ -1042,6 +1117,16 @@ exports.heartbeat = async (req, res) => {
     const key = `${examCode.toUpperCase()}-${email.toLowerCase()}`;
     const existing = activeCandidates[key] || {};
 
+    const incomingDrafts = req.body?.paperDrafts;
+    const nextPaperDrafts =
+      incomingDrafts && Array.isArray(incomingDrafts.codeSubmissions)
+        ? {
+            assignedSet: String(incomingDrafts.assignedSet || existing.assignedSet || ""),
+            codeSubmissions: incomingDrafts.codeSubmissions,
+            updatedAt: Date.now(),
+          }
+        : existing.paperDrafts || null;
+
     activeCandidates[key] = {
       name: name || existing.name || "Candidate",
       rollNumber: rollNumber || existing.rollNumber || "",
@@ -1057,7 +1142,8 @@ exports.heartbeat = async (req, res) => {
       allowLocalIdeSwitch: existing.allowLocalIdeSwitch || false,
       paperLogicMarks: existing.paperLogicMarks || 0,
       executionOutputMarks: existing.executionOutputMarks || 0,
-      totalCodingScore: existing.totalCodingScore || 0
+      totalCodingScore: existing.totalCodingScore || 0,
+      paperDrafts: nextPaperDrafts,
     };
 
     const isTerminated = !!terminatedStudents[key];
@@ -1299,7 +1385,7 @@ exports.toggleLocalIdeAccess = async (req, res) => {
   return res.status(403).json({
     success: false,
     allowLocalIdeSwitch: false,
-    message: "Local IDE switching is disabled. Paper Code assessments operate in secure question-paper sharing mode only.",
+    message: "Local IDE switching is disabled. NotePad Code assessments operate in secure question-paper sharing mode only.",
   });
 };
 
@@ -1323,6 +1409,13 @@ exports.closeAllCodingPapers = async (req, res) => {
       if (!candData || candData.codingPhase === "completed") continue;
 
       const email = key.slice(prefix.length).toLowerCase();
+      const targetSet = candData.assignedSet || "Set A";
+      const normalizedDrafts = normalizeSubmittedPaperAnswers(
+        exam,
+        targetSet,
+        candData.paperDrafts?.codeSubmissions || []
+      );
+      const setMaxMarks = computeSetMaxMarks(exam, targetSet);
 
       await DynamicResult.findOneAndUpdate(
         { studentEmail: email },
@@ -1331,15 +1424,17 @@ exports.closeAllCodingPapers = async (req, res) => {
           studentName: candData.name || "Candidate",
           studentEmail: email,
           assessmentType: exam.assessmentType || "paper_code",
-          assignedSet: candData.assignedSet || "Set A",
+          assignedSet: targetSet,
+          codeSubmissions: normalizedDrafts,
           paperLogicMarks: 0,
           executionOutputMarks: 0,
           totalCodingScore: 0,
           score: 0,
           positiveMarks: 0,
           negativeMarks: 0,
-          totalMarks: 0,
+          totalMarks: setMaxMarks,
           manuallyCorrected: false,
+          isCompilerEvaluated: false,
           codingPhase: "completed",
           allowLocalIdeSwitch: false,
           tabSwitchCount: candData.tabSwitchCount || 0,
@@ -1361,7 +1456,7 @@ exports.closeAllCodingPapers = async (req, res) => {
     res.json({
       success: true,
       closedCount,
-      message: `Closed ${closedCount} active question paper session(s). Marks can be entered later after manual paper correction.`,
+      message: `Closed ${closedCount} active NotePad Code session(s). Submissions can be evaluated via compiler or reviewed in Analysis.`,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1383,20 +1478,30 @@ exports.completeCodingExam = async (req, res) => {
       mongoose.model(collectionName, Result.schema, collectionName);
 
     const filter = { studentEmail: email.toLowerCase() };
+    const targetSet = candData.assignedSet || "Set A";
+    const normalizedDrafts = normalizeSubmittedPaperAnswers(
+      exam,
+      targetSet,
+      candData.paperDrafts?.codeSubmissions || []
+    );
+    const setMaxMarks = computeSetMaxMarks(exam, targetSet);
+
     const resultData = {
       examCode: examCode.toUpperCase(),
       studentName: candData.name || "Candidate",
       studentEmail: email.toLowerCase(),
       assessmentType: exam.assessmentType || "paper_code",
-      assignedSet: candData.assignedSet || "Set A",
+      assignedSet: targetSet,
+      codeSubmissions: normalizedDrafts,
       paperLogicMarks: 0,
       executionOutputMarks: 0,
       totalCodingScore: 0,
       score: 0,
       positiveMarks: 0,
       negativeMarks: 0,
-      totalMarks: 0,
+      totalMarks: setMaxMarks,
       manuallyCorrected: false,
+      isCompilerEvaluated: false,
       codingPhase: "completed",
       allowLocalIdeSwitch: false,
       tabSwitchCount: candData.tabSwitchCount || 0,
@@ -1418,7 +1523,7 @@ exports.completeCodingExam = async (req, res) => {
 
     res.json({
       success: true,
-      message: "Question paper session closed. Admin can enter marks after manual paper correction.",
+      message: "NotePad Code session closed. Admin can run compiler evaluation in Exam Analysis.",
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1476,6 +1581,103 @@ exports.updatePaperCodeManualMarks = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+exports.evaluatePaperCodeCandidate = async (req, res) => {
+  try {
+    const cleanCode = (req.params.examCode || "").toUpperCase().trim();
+    const cleanEmail = decodeURIComponent(req.params.email || "").toLowerCase().trim();
+    if (!cleanCode || !cleanEmail) {
+      return res.status(400).json({ message: "Exam code and student email are required." });
+    }
+
+    const { exam, canonicalCode, resultCollection } = await resolveResultCollectionForExam(cleanCode);
+    if (!exam) return res.status(404).json({ message: "Exam not found." });
+
+    const escaped = cleanEmail.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&");
+    const resultDoc =
+      (await resultCollection.findOne({ studentEmail: cleanEmail })) ||
+      (await resultCollection.findOne({ studentEmail: { $regex: new RegExp(`^${escaped}$`, "i") } }));
+
+    if (!resultDoc) {
+      return res.status(404).json({ message: "No submitted notepad attempt found for this candidate." });
+    }
+
+    const evaluated = await evaluateSinglePaperCodeCandidate({
+      exam,
+      resultDoc,
+      resultCollection,
+    });
+    invalidateExamMailStatsCache(canonicalCode);
+
+    res.json({
+      success: true,
+      message: `Compiler evaluation completed for ${evaluated.studentName}: ${evaluated.score}/${evaluated.totalMarks} marks.`,
+      ...evaluated,
+    });
+  } catch (error) {
+    console.error("evaluatePaperCodeCandidate error:", error);
+    res.status(500).json({ message: error.message || "Compiler evaluation failed." });
+  }
+};
+
+exports.evaluateAllPaperCodeCandidates = async (req, res) => {
+  try {
+    const cleanCode = (req.params.examCode || "").toUpperCase().trim();
+    if (!cleanCode) return res.status(400).json({ message: "Exam code is required." });
+
+    const { exam, canonicalCode, resultCollection } = await resolveResultCollectionForExam(cleanCode);
+    if (!exam) return res.status(404).json({ message: "Exam not found." });
+
+    const results = await resultCollection.find().toArray();
+    if (!results || results.length === 0) {
+      return res.status(404).json({ message: "No candidate submissions found to evaluate." });
+    }
+
+    let evaluatedCount = 0;
+    let failCount = 0;
+    const summary = [];
+
+    for (const r of results) {
+      try {
+        const evalRes = await evaluateSinglePaperCodeCandidate({
+          exam,
+          resultDoc: r,
+          resultCollection,
+        });
+        evaluatedCount++;
+        summary.push({
+          studentEmail: r.studentEmail,
+          studentName: r.studentName,
+          assignedSet: evalRes.assignedSet,
+          score: evalRes.score,
+          totalMarks: evalRes.totalMarks,
+          status: "evaluated",
+        });
+      } catch (err) {
+        failCount++;
+        summary.push({
+          studentEmail: r.studentEmail,
+          studentName: r.studentName,
+          status: "failed",
+          error: err.message,
+        });
+      }
+    }
+
+    invalidateExamMailStatsCache(canonicalCode);
+    res.json({
+      success: true,
+      evaluatedCount,
+      failCount,
+      totalProcessed: results.length,
+      message: `Compiler evaluation completed for ${evaluatedCount} candidate(s)${failCount ? `, ${failCount} failed` : ""}.`,
+      summary,
+    });
+  } catch (error) {
+    console.error("evaluateAllPaperCodeCandidates error:", error);
+    res.status(500).json({ message: error.message || "Batch compiler evaluation failed." });
   }
 };
 
@@ -1570,23 +1772,79 @@ exports.resetStudentAttempt = async (req, res) => {
   }
 };
 
-const sendCandidateResultEmail = async (studentEmail, examCode, resultData, examTitle) => {
-  const cleanEmail = studentEmail.toLowerCase().trim();
+const sendCandidateResultEmail = async (studentEmail, examCode, resultData, examTitle, examMeta = {}) => {
+  const cleanEmail = String(studentEmail || "").toLowerCase().trim();
+  const isPaperOrHybrid =
+    examMeta?.assessmentType === "paper_code" || examMeta?.assessmentType === "coding_hybrid";
+  const subs = Array.isArray(resultData.codeSubmissions) ? resultData.codeSubmissions : [];
+  const hasEvaluatedCoding = Boolean(resultData.isCompilerEvaluated || resultData.manuallyCorrected);
+  const isPendingManual = isPaperOrHybrid && !hasEvaluatedCoding;
+  const scoreDisplay = isPendingManual
+    ? "Pending Compiler Evaluation"
+    : `${resultData.score ?? 0} / ${resultData.totalMarks ?? 0}`;
+
+  const escapeEmailHtml = (str = "") =>
+    String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const codingBreakdownHtml =
+    isPaperOrHybrid && subs.length > 0
+      ? `
+        <h3 style="color: #1e3a8a; margin-top: 22px; font-size: 14px;">Question-Wise Compiler Evaluation (${escapeEmailHtml(resultData.assignedSet || "Assigned Set")})</h3>
+        <table style="width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px;">
+          <tr style="background: #f1f5f9;">
+            <th style="padding: 8px; border: 1px solid #cbd5e1; text-align: left;">Question</th>
+            <th style="padding: 8px; border: 1px solid #cbd5e1; text-align: center;">Verdict</th>
+            <th style="padding: 8px; border: 1px solid #cbd5e1; text-align: center;">Test Cases</th>
+            <th style="padding: 8px; border: 1px solid #cbd5e1; text-align: center;">Marks</th>
+          </tr>
+          ${subs
+            .map((s, idx) => {
+              const vColor =
+                s.verdict === "AC"
+                  ? "#16a34a"
+                  : s.verdict === "CE" || s.verdict === "RE" || s.verdict === "TLE"
+                    ? "#dc2626"
+                    : "#d97706";
+              const compileNote = s.compileError
+                ? `<div style="margin-top: 4px; color: #b91c1c; font-size: 11px;"><strong>Compile Error:</strong> ${escapeEmailHtml(String(s.compileError).slice(0, 220))}</div>`
+                : s.runtimeError
+                  ? `<div style="margin-top: 4px; color: #b45309; font-size: 11px;"><strong>Runtime Error:</strong> ${escapeEmailHtml(String(s.runtimeError).slice(0, 180))}</div>`
+                  : "";
+              return `
+                <tr>
+                  <td style="padding: 8px; border: 1px solid #e2e8f0; vertical-align: top;">
+                    <strong>Q${idx + 1}. ${escapeEmailHtml(s.questionTitle || `Problem ${idx + 1}`)}</strong>
+                    ${compileNote}
+                  </td>
+                  <td style="padding: 8px; border: 1px solid #e2e8f0; text-align: center; font-weight: bold; color: ${vColor};">${escapeEmailHtml(s.verdict || "PENDING")}</td>
+                  <td style="padding: 8px; border: 1px solid #e2e8f0; text-align: center;">${s.totalTestCasesPassed || 0} / ${s.totalTestCasesCount || 0}</td>
+                  <td style="padding: 8px; border: 1px solid #e2e8f0; text-align: center; font-weight: bold;">${s.scoreAwarded ?? 0} / ${s.maxMarks ?? 0}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </table>
+      `
+      : "";
+
   const mailOptions = {
     from: `"Secure Exam Pro" <${process.env.BREVO_SMTP_SENDER || "aspiringmind05@gmail.com"}>`,
     to: cleanEmail,
     subject: `Exam Result Report - ${examTitle || examCode}`,
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+      <div style="font-family: Arial, sans-serif; max-width: 640px; margin: auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
         <h2 style="color: #1e3a8a; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px;">Secure Exam Pro</h2>
         <h3 style="color: #3b82f6;">Placement Assessment Scorecard</h3>
-        <p>Hello <strong>${resultData.studentName}</strong>,</p>
+        <p>Hello <strong>${resultData.studentName || "Candidate"}</strong>,</p>
         <p>Here are your scorecard details for the assessment <strong>${examTitle || examCode}</strong>:</p>
         
         <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
           <tr style="background: #f8fafc;">
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Name</th>
-            <td style="padding: 10px; border: 1px solid #e2e8f0;">${resultData.studentName}</td>
+            <td style="padding: 10px; border: 1px solid #e2e8f0;">${resultData.studentName || "Candidate"}</td>
           </tr>
           <tr>
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Email</th>
@@ -1596,19 +1854,26 @@ const sendCandidateResultEmail = async (studentEmail, examCode, resultData, exam
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Roll Number</th>
             <td style="padding: 10px; border: 1px solid #e2e8f0;">${resultData.studentRollNumber || "N/A"}</td>
           </tr>
+          ${
+            resultData.assignedSet
+              ? `<tr><th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Assigned Set</th><td style="padding: 10px; border: 1px solid #e2e8f0; font-weight: bold;">${escapeEmailHtml(resultData.assignedSet)}</td></tr>`
+              : ""
+          }
           <tr>
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Final Score</th>
-            <td style="padding: 10px; border: 1px solid #e2e8f0; font-weight: bold; color: #16a34a;">${resultData.score} / ${resultData.totalMarks}</td>
+            <td style="padding: 10px; border: 1px solid #e2e8f0; font-weight: bold; color: #16a34a;">${scoreDisplay}</td>
           </tr>
           <tr style="background: #f8fafc;">
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Correct Answers Marks</th>
-            <td style="padding: 10px; border: 1px solid #e2e8f0; color: #16a34a;">+${resultData.positiveMarks}</td>
+            <td style="padding: 10px; border: 1px solid #e2e8f0; color: #16a34a;">+${resultData.positiveMarks ?? 0}</td>
           </tr>
           <tr>
             <th style="padding: 10px; border: 1px solid #e2e8f0; text-align: left;">Negative Marks Deducted</th>
-            <td style="padding: 10px; border: 1px solid #e2e8f0; color: #dc2626;">-${resultData.negativeMarks}</td>
+            <td style="padding: 10px; border: 1px solid #e2e8f0; color: #dc2626;">-${resultData.negativeMarks ?? 0}</td>
           </tr>
         </table>
+
+        ${codingBreakdownHtml}
 
         <h3 style="color: #475569; margin-top: 25px;">Proctor Safety & Warning Audits</h3>
         <table style="width: 100%; border-collapse: collapse; margin: 10px 0;">
@@ -1643,55 +1908,110 @@ const sendCandidateResultEmail = async (studentEmail, examCode, resultData, exam
   await sendMail(mailOptions);
 };
 
+async function resolveResultCollectionForExam(rawExamCode) {
+  const cleanCode = String(rawExamCode || "").trim();
+  const upperCode = cleanCode.toUpperCase();
+  const exam =
+    (await Exam.findOne({ examCode: upperCode }).lean()) ||
+    (cleanCode !== upperCode ? await Exam.findOne({ examCode: cleanCode }).lean() : null);
+
+  const canonicalCode = exam?.examCode || upperCode;
+  const cols = await mongoose.connection.db.listCollections().toArray();
+  const targetLower = `${canonicalCode}_results`.toLowerCase();
+  const matchedCol = cols.find((c) => c.name.toLowerCase() === targetLower);
+  const collectionName = matchedCol ? matchedCol.name : `${canonicalCode}_results`;
+  return {
+    exam,
+    canonicalCode,
+    resultCollection: mongoose.connection.collection(collectionName),
+  };
+}
+
 exports.sendResultEmail = async (req, res) => {
   try {
     const { examCode } = req.params;
-    const { studentEmail } = req.body;
+    const { studentEmail } = req.body || {};
 
-    const collectionName = `${examCode}_results`;
-    const resultCollection = mongoose.connection.collection(collectionName);
-    const resultData = await resultCollection.findOne({ studentEmail: studentEmail.toLowerCase().trim() });
+    if (!studentEmail || !String(studentEmail).trim()) {
+      return res.status(400).json({ message: "Student email is required." });
+    }
+
+    const { isValidDeliverableEmail } = require("../config/mail");
+    const cleanEmail = String(studentEmail).toLowerCase().trim();
+    if (!isValidDeliverableEmail(cleanEmail)) {
+      return res.status(400).json({
+        message: `Cannot send mail to placeholder or invalid address (${cleanEmail}).`,
+      });
+    }
+
+    const { exam, canonicalCode, resultCollection } = await resolveResultCollectionForExam(examCode);
+    const qaSet = await getQaStaffEmailSet({
+      extraEmails: [exam?.createdBy, req.user?.email],
+    });
+    if (isQaStaffEmail(cleanEmail, qaSet)) {
+      return res.status(400).json({
+        message: `Admin/Examiner test attempts (${cleanEmail}) are excluded from candidate score emails.`,
+      });
+    }
+    const escaped = cleanEmail.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&");
+    const resultData =
+      (await resultCollection.findOne({ studentEmail: cleanEmail })) ||
+      (await resultCollection.findOne({ studentEmail: { $regex: new RegExp(`^${escaped}$`, "i") } }));
 
     if (!resultData) {
       return res.status(404).json({ message: "Student result record not found." });
     }
 
-    const exam = await Exam.findOne({ examCode });
-
-    await sendCandidateResultEmail(studentEmail, examCode, {
-      studentName: resultData.studentName,
-      studentEmail: resultData.studentEmail,
-      studentRollNumber: resultData.studentRollNumber || "",
-      score: resultData.score,
-      positiveMarks: resultData.positiveMarks,
-      negativeMarks: resultData.negativeMarks,
-      totalMarks: resultData.totalMarks,
-      tabSwitchCount: resultData.tabSwitchCount || 0,
-      faceWarningCount: resultData.faceWarningCount || 0,
-      noiseWarningCount: resultData.noiseWarningCount || 0,
-      fullScreenExitCount: resultData.fullScreenExitCount || 0,
-      internetIssueCount: resultData.internetIssueCount || 0
-    }, exam ? exam.title : examCode);
-
-    await resultCollection.updateOne(
-      { studentEmail: studentEmail.toLowerCase().trim() },
-      { $set: { isEmailed: true } }
+    await sendCandidateResultEmail(
+      cleanEmail,
+      canonicalCode,
+      {
+        studentName: resultData.studentName,
+        studentEmail: resultData.studentEmail || cleanEmail,
+        studentRollNumber: resultData.studentRollNumber || "",
+        score: resultData.score,
+        positiveMarks: resultData.positiveMarks,
+        negativeMarks: resultData.negativeMarks,
+        totalMarks: resultData.totalMarks,
+        manuallyCorrected: resultData.manuallyCorrected,
+        isCompilerEvaluated: resultData.isCompilerEvaluated,
+        assignedSet: resultData.assignedSet || "",
+        codeSubmissions: resultData.codeSubmissions || [],
+        tabSwitchCount: resultData.tabSwitchCount || 0,
+        faceWarningCount: resultData.faceWarningCount || 0,
+        noiseWarningCount: resultData.noiseWarningCount || 0,
+        fullScreenExitCount: resultData.fullScreenExitCount || 0,
+        internetIssueCount: resultData.internetIssueCount || 0,
+      },
+      exam ? exam.title : canonicalCode,
+      exam || {}
     );
 
-    res.json({ message: "Result email dispatched successfully." });
+    await resultCollection.updateOne(
+      { _id: resultData._id },
+      { $set: { isEmailed: true, emailedAt: new Date() } }
+    );
+    invalidateExamMailStatsCache(canonicalCode);
+
+    res.json({
+      message: "Result email dispatched successfully.",
+      studentEmail: cleanEmail,
+      isEmailed: true,
+    });
   } catch (error) {
     console.error("Failed to manually dispatch result email:", error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ message: error.message || "Failed to dispatch email.", error: error.message });
   }
 };
 
 exports.sendAllResultsEmail = async (req, res) => {
   try {
     const { examCode } = req.params;
-
-    const exam = await Exam.findOne({ examCode: examCode.toUpperCase() });
-    const collectionName = `${examCode.toUpperCase()}_results`;
-    const resultCollection = mongoose.connection.collection(collectionName);
+    const { isValidDeliverableEmail } = require("../config/mail");
+    const { exam, canonicalCode, resultCollection } = await resolveResultCollectionForExam(examCode);
+    const qaSet = await getQaStaffEmailSet({
+      extraEmails: [exam?.createdBy, req.user?.email],
+    });
     const results = await resultCollection.find().toArray();
 
     if (!results || results.length === 0) {
@@ -1700,44 +2020,83 @@ exports.sendAllResultsEmail = async (req, res) => {
 
     let successCount = 0;
     let failCount = 0;
+    let skippedCount = 0;
+    const details = [];
 
     for (const r of results) {
-      if (!r.studentEmail) continue;
+      const email = String(r.studentEmail || "").trim().toLowerCase();
+      if (isQaStaffEmail(email, qaSet)) {
+        skippedCount++;
+        details.push({ studentEmail: email, status: "skipped", error: "Excluded Admin/Examiner QA test attempt" });
+        continue;
+      }
+      if (!isValidDeliverableEmail(email)) {
+        skippedCount++;
+        details.push({ studentEmail: email, status: "skipped", error: "Invalid or placeholder email" });
+        continue;
+      }
       try {
-        await sendCandidateResultEmail(r.studentEmail, examCode, {
-          studentName: r.studentName,
-          studentEmail: r.studentEmail,
-          studentRollNumber: r.studentRollNumber || "",
-          score: r.score,
-          positiveMarks: r.positiveMarks,
-          negativeMarks: r.negativeMarks,
-          totalMarks: r.totalMarks,
-          tabSwitchCount: r.tabSwitchCount || 0,
-          faceWarningCount: r.faceWarningCount || 0,
-          noiseWarningCount: r.noiseWarningCount || 0,
-          fullScreenExitCount: r.fullScreenExitCount || 0,
-          internetIssueCount: r.internetIssueCount || 0
-        }, exam ? exam.title : examCode);
+        await sendCandidateResultEmail(
+          email,
+          canonicalCode,
+          {
+            studentName: r.studentName,
+            studentEmail: r.studentEmail,
+            studentRollNumber: r.studentRollNumber || "",
+            score: r.score,
+            positiveMarks: r.positiveMarks,
+            negativeMarks: r.negativeMarks,
+            totalMarks: r.totalMarks,
+            manuallyCorrected: r.manuallyCorrected,
+            isCompilerEvaluated: r.isCompilerEvaluated,
+            assignedSet: r.assignedSet || "",
+            codeSubmissions: r.codeSubmissions || [],
+            tabSwitchCount: r.tabSwitchCount || 0,
+            faceWarningCount: r.faceWarningCount || 0,
+            noiseWarningCount: r.noiseWarningCount || 0,
+            fullScreenExitCount: r.fullScreenExitCount || 0,
+            internetIssueCount: r.internetIssueCount || 0,
+          },
+          exam ? exam.title : canonicalCode,
+          exam || {}
+        );
 
         await resultCollection.updateOne(
           { _id: r._id },
-          { $set: { isEmailed: true } }
+          { $set: { isEmailed: true, emailedAt: new Date() } }
         );
         successCount++;
+        details.push({ studentEmail: email, status: "sent" });
       } catch (err) {
-        console.error(`Failed to manually email result to ${r.studentEmail}:`, err);
+        console.error(`Failed to manually email result to ${r.studentEmail}:`, err.message);
         failCount++;
+        details.push({ studentEmail: email, status: "failed", error: err.message });
       }
     }
 
+    invalidateExamMailStatsCache(canonicalCode);
+
+    if (successCount === 0 && failCount > 0) {
+      const firstErr = details.find((d) => d.status === "failed")?.error || "SMTP/API failure";
+      return res.status(502).json({
+        message: `All ${failCount} email dispatches failed: ${firstErr}`,
+        successCount,
+        failCount,
+        skippedCount,
+        details,
+      });
+    }
+
     res.json({
-      message: `Mailing cycle completed. Sent successfully: ${successCount}, Failed: ${failCount}.`,
+      message: `Mailing cycle completed. Sent: ${successCount}, Failed: ${failCount}${skippedCount ? `, Skipped: ${skippedCount}` : ""}.`,
       successCount,
-      failCount
+      failCount,
+      skippedCount,
+      details,
     });
   } catch (error) {
     console.error("Failed to execute batch email dispatch:", error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ message: error.message || "Batch email dispatch failed.", error: error.message });
   }
 };
 
@@ -1847,8 +2206,54 @@ exports.getStudentReports = async (req, res) => {
         });
       });
 
-      // 2. Question Sets (Coding Assessment & Coding Hybrid)
-      if (exam.questionSets && Array.isArray(exam.questionSets) && exam.questionSets.length > 0) {
+      // 2. Question Sets (Coding Assessment & Paper Code Notepad Coding)
+      const subsList = Array.isArray(resultDoc.codeSubmissions) ? resultDoc.codeSubmissions : [];
+      if (resultDoc.isCompilerEvaluated && subsList.length > 0) {
+        subsList.forEach((sub, sIdx) => {
+          const isCorrect = sub.verdict === "AC";
+          const isPartial = !isCorrect && Number(sub.scoreAwarded || 0) > 0;
+          const visibleCases = (Array.isArray(sub.testCaseResults) ? sub.testCaseResults : [])
+            .filter((tc) => !tc.isHidden)
+            .map((tc) => ({
+              caseNumber: tc.caseNumber,
+              passed: tc.passed,
+              status: tc.status,
+              input: tc.input,
+              expectedOutput: tc.expectedOutput,
+              actualOutput: tc.actualOutput,
+              marksAwarded: tc.marksAwarded,
+              maxMarks: tc.maxMarks,
+            }));
+          questionAnalysis.push({
+            questionId: sub.questionId || `paper_q_${sIdx + 1}`,
+            section: `${resultDoc.assignedSet || "Assigned Set"} - Compiler Evaluated`,
+            questionText: sub.questionTitle || `Question ${sIdx + 1}`,
+            options: {},
+            codeSnippet: sub.code || "",
+            imageUrl: "",
+            explanation: sub.compileError
+              ? `Compilation Error:\n${sub.compileError}`
+              : sub.runtimeError
+                ? `Runtime Error:\n${sub.runtimeError}`
+                : `Verdict: ${sub.verdict} | Test Cases Passed: ${sub.totalTestCasesPassed || 0}/${sub.totalTestCasesCount || 0} (Open ${sub.openTestCasesPassed || 0}/${sub.openTestCasesTotal || 0}, Hidden ${sub.hiddenTestCasesPassed || 0}/${sub.hiddenTestCasesTotal || 0})`,
+            questionType: "CODING",
+            correctAnswer: `Expected Pass (${sub.totalTestCasesCount || 0} Cases)`,
+            studentAnswer: `${sub.verdict}: ${sub.scoreAwarded || 0}/${sub.maxMarks || 0} Marks (${sub.totalTestCasesPassed || 0}/${sub.totalTestCasesCount || 0} Cases Passed)`,
+            marks: sub.maxMarks || 0,
+            awardedMarks: sub.scoreAwarded || 0,
+            verdict: sub.verdict || "PENDING",
+            compileError: sub.compileError || "",
+            runtimeError: sub.runtimeError || "",
+            testCasesPassed: sub.totalTestCasesPassed || 0,
+            testCasesTotal: sub.totalTestCasesCount || 0,
+            visibleCaseResults: visibleCases,
+            negativeMarks: 0,
+            isCorrect,
+            isPartial,
+            timeSpent: 0,
+          });
+        });
+      } else if (exam.questionSets && Array.isArray(exam.questionSets) && exam.questionSets.length > 0) {
         exam.questionSets.forEach((set, sIdx) => {
           const setName = set.setName || `Set ${String.fromCharCode(65 + sIdx)}`;
           
@@ -1858,22 +2263,29 @@ exports.getStudentReports = async (req, res) => {
           if (matchesAssigned) {
             if (set.problems && Array.isArray(set.problems) && set.problems.length > 0) {
               set.problems.forEach((prob, pIdx) => {
-                const hasManualScore = Boolean(resultDoc.manuallyCorrected) || Number(resultDoc.totalMarks) > 0;
+                const matchedSub =
+                  subsList.find(
+                    (s) =>
+                      s &&
+                      (Number(s.questionIndex) === pIdx ||
+                        String(s.questionId) === String(prob._id || `prob_${pIdx + 1}`))
+                  ) || subsList[pIdx];
+                const hasManualScore = Boolean(resultDoc.manuallyCorrected || resultDoc.isCompilerEvaluated);
                 const isCorrect = hasManualScore && (resultDoc.score || 0) >= (resultDoc.totalMarks || 100) * 0.5;
                 questionAnalysis.push({
                   questionId: `${set._id || sIdx}_prob_${pIdx}`,
-                  section: `${setName} - Paper Code`,
+                  section: `${setName} - NotePad Code`,
                   questionText: `${prob.title || 'Problem ' + (pIdx + 1)}: ${prob.problemStatement || set.problemStatement || set.instructions || 'Hands-on Coding Assessment'}`,
                   options: {},
-                  codeSnippet: set.codeTemplate || "",
+                  codeSnippet: matchedSub?.code || set.codeTemplate || "",
                   imageUrl: "",
                   explanation: `Sample Input/Output:\n${prob.sampleInputOutput || set.sampleInputOutput || 'N/A'}\n\nInstructions:\n${prob.instructions || set.instructions || 'N/A'}`,
                   questionType: "CODING",
-                  correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Manual Examiner Evaluation",
+                  correctAnswer: prob.sampleInputOutput || set.sampleInputOutput || "Compiler Evaluation",
                   studentAnswer: hasManualScore
-                    ? `Manual Paper Correction: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
-                    : "Pending Manual Correction",
-                  marks: resultDoc.totalMarks || 0,
+                    ? `Score: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
+                    : "Submitted (Pending Compiler Evaluation)",
+                  marks: prob.marks || resultDoc.totalMarks || 0,
                   negativeMarks: 0,
                   isCorrect,
                   isPartial: false,
@@ -1885,7 +2297,7 @@ exports.getStudentReports = async (req, res) => {
               const isCorrect = hasManualScore && (resultDoc.score || 0) >= (resultDoc.totalMarks || 100) * 0.5;
               questionAnalysis.push({
                 questionId: set._id || `set_${sIdx}`,
-                section: `${setName} - Paper Code`,
+                section: `${setName} - NotePad Code`,
                 questionText: set.problemStatement || set.instructions || `Hands-on Coding Assessment (${setName})`,
                 options: {},
                 codeSnippet: set.codeTemplate || "",
@@ -1894,8 +2306,8 @@ exports.getStudentReports = async (req, res) => {
                 questionType: "CODING",
                 correctAnswer: set.sampleInputOutput || "Manual Examiner Evaluation",
                 studentAnswer: hasManualScore
-                  ? `Manual Paper Correction: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
-                  : "Pending Manual Correction",
+                  ? `Evaluated Marks: ${resultDoc.score || 0} / ${resultDoc.totalMarks || 0}`
+                  : "Pending Evaluation",
                 marks: resultDoc.totalMarks || 0,
                 negativeMarks: 0,
                 isCorrect,
@@ -1926,6 +2338,8 @@ exports.getStudentReports = async (req, res) => {
             ? resultDoc.totalMarks || 0
             : resultDoc.totalMarks || 100,
         manuallyCorrected: Boolean(resultDoc.manuallyCorrected),
+        isCompilerEvaluated: Boolean(resultDoc.isCompilerEvaluated),
+        evaluatedAt: resultDoc.evaluatedAt || null,
         paperLogicMarks: resultDoc.paperLogicMarks || 0,
         executionOutputMarks: resultDoc.executionOutputMarks || 0,
         assignedSet: resultDoc.assignedSet || "",
@@ -1952,8 +2366,10 @@ exports.getStudentReports = async (req, res) => {
     try {
       const CandidateCodingAttempt = require("../models/CandidateCodingAttempt");
       const CodingExam = require("../models/CodingExam");
+      const CodingExamSettings = require("../models/CodingExamSettings");
       const CodingQuestion = require("../models/CodingQuestion");
       const CodingSubmission = require("../models/CodingSubmission");
+      const { aggregateAttemptScore } = require("../services/coding/scoringEngine");
 
       const codingAttempts = await CandidateCodingAttempt.find({
         candidateEmail: { $regex: emailRegex },
@@ -1964,16 +2380,21 @@ exports.getStudentReports = async (req, res) => {
 
       if (codingAttempts.length > 0) {
         const cExamIds = codingAttempts.map((a) => a.examId);
-        const [cExams, cSubs] = await Promise.all([
+        const [cExams, cSettings, cSubs] = await Promise.all([
           CodingExam.find({ _id: { $in: cExamIds } }).lean(),
+          CodingExamSettings.find({ examId: { $in: cExamIds } }).lean(),
           CodingSubmission.find({ attemptId: { $in: codingAttempts.map((a) => a._id) }, submissionType: "submit" })
-            .sort({ submittedAt: -1 })
+            .sort({ createdAt: -1 })
             .lean(),
         ]);
 
         const cExamMap = new Map(cExams.map((e) => [e._id.toString(), e]));
+        const cSettingsMap = new Map(cSettings.map((s) => [s.examId.toString(), s]));
         const allQIds = new Set();
         cExams.forEach((e) => (e.questionIds || []).forEach((qId) => allQIds.add(qId.toString())));
+        codingAttempts.forEach((att) =>
+          (att.assignedQuestionIds || []).forEach((qId) => allQIds.add(qId.toString()))
+        );
         const cQuestions = allQIds.size > 0
           ? await CodingQuestion.find({
               $or: [{ _id: { $in: Array.from(allQIds) } }, { examId: { $in: cExamIds } }],
@@ -1985,34 +2406,83 @@ exports.getStudentReports = async (req, res) => {
           const ce = cExamMap.get(att.examId.toString());
           if (!ce) continue;
 
+          if (!ce.isResultReleased) {
+            studentReports.push({
+              examId: ce._id,
+              examCode: ce.examCode,
+              examTitle: ce.title,
+              assessmentType: "online_coding",
+              duration: ce.durationMinutes,
+              startTime: ce.startTime,
+              endTime: ce.endTime,
+              isResultReleased: false,
+              statusMessage: "Results pending examiner release",
+              score: null,
+              submittedAt: att.submittedAt || att.updatedAt,
+            });
+            continue;
+          }
+
+          const examSettings = cSettingsMap.get(ce._id.toString());
+          const aggregationMode = examSettings?.submissionAggregation || "best";
           const attSubs = cSubs.filter((s) => s.attemptId.toString() === att._id.toString());
-          const qAnalysis = (ce.questionIds || []).map((qId, idx) => {
+
+          const scopedQIds =
+            Array.isArray(att.assignedQuestionIds) && att.assignedQuestionIds.length > 0
+              ? att.assignedQuestionIds
+              : ce.questionIds || [];
+
+          const qAnalysis = scopedQIds.map((qId, idx) => {
             const qDoc = cQMap.get(qId.toString());
             const qSubs = attSubs.filter((s) => s.questionId.toString() === qId.toString());
-            const bestSub = qSubs.reduce((best, cur) => (!best || (cur.score || 0) > (best.score || 0) ? cur : best), null);
-            const maxQMarks = qDoc?.maxMarks || 100;
-            const scored = bestSub?.score || 0;
+            const chosenSub =
+              aggregationMode === "last"
+                ? qSubs[0] || null
+                : qSubs.reduce(
+                    (best, cur) =>
+                      !best || Number(cur.scoreAwarded || 0) > Number(best.scoreAwarded || 0) ? cur : best,
+                    null
+                  );
+            const maxQMarks = Number(qDoc?.maxMarks || 100);
+            const scored = Number(chosenSub?.scoreAwarded || 0);
+            const sPass = Number(chosenSub?.samplePassed || 0);
+            const sTot = Number(chosenSub?.sampleTotal || 0);
+            const hPass = Number(chosenSub?.hiddenPassed || 0);
+            const hTot = Number(chosenSub?.hiddenTotal || 0);
+            const passedCases = sPass + hPass;
+            const totalCases = sTot + hTot;
 
             return {
               questionId: qId,
               section: "Online Coding",
               questionText: qDoc?.title ? `${qDoc.title}\n${(qDoc.problemStatement || "").slice(0, 260)}` : `Coding Question #${idx + 1}`,
               options: {},
-              codeSnippet: bestSub?.sourceCode || "",
+              codeSnippet: chosenSub?.sourceCode || "",
               imageUrl: "",
-              explanation: bestSub
-                ? `Verdict: ${bestSub.verdict || "Evaluated"} • Passed: ${bestSub.passedTestCases ?? 0}/${bestSub.totalTestCases ?? 0} test cases • Execution: ${bestSub.executionTimeMs ?? 0}ms`
+              explanation: chosenSub
+                ? `Verdict: ${chosenSub.verdict || "Evaluated"} • Passed: ${passedCases}/${totalCases} test cases (Sample ${sPass}/${sTot}, Hidden ${hPass}/${hTot}) • Execution: ${chosenSub.executionTimeMs ?? 0}ms`
                 : "No submission recorded for this question.",
               questionType: "CODING",
               correctAnswer: `${maxQMarks} Marks`,
-              studentAnswer: bestSub ? `${bestSub.verdict || "Submitted"} (${scored}/${maxQMarks})` : "Not Attempted",
+              studentAnswer: chosenSub ? `${chosenSub.verdict || "Submitted"} (${scored}/${maxQMarks})` : "Not Attempted",
               marks: maxQMarks,
               negativeMarks: 0,
-              isCorrect: bestSub?.verdict === "AC" || (maxQMarks > 0 && scored >= maxQMarks),
+              isCorrect: chosenSub?.verdict === "AC" || (maxQMarks > 0 && scored >= maxQMarks),
               isPartial: scored > 0 && scored < maxQMarks,
               timeSpent: 0,
             };
           });
+
+          const maxPossibleScore =
+            Number(att.maxScore || 0) > 0
+              ? Number(att.maxScore)
+              : qAnalysis.reduce((acc, q) => acc + Number(q.marks || 0), 0) || Number(ce.totalMarks || 100);
+          const computedTotal = aggregateAttemptScore(attSubs, aggregationMode);
+          const storedTotal = Number(att.totalScore || 0);
+          const finalScore =
+            computedTotal > storedTotal && (storedTotal === 0 || aggregationMode === "best")
+              ? computedTotal
+              : storedTotal;
 
           studentReports.push({
             examId: ce._id,
@@ -2023,10 +2493,10 @@ exports.getStudentReports = async (req, res) => {
             startTime: ce.startTime,
             endTime: ce.endTime,
             isResultReleased: true,
-            score: att.totalScore || 0,
-            positiveMarks: att.totalScore || 0,
+            score: finalScore,
+            positiveMarks: finalScore,
             negativeMarks: 0,
-            totalMarks: att.maxScore || ce.totalMarks || 100,
+            totalMarks: maxPossibleScore,
             terminated: att.isTerminated || att.status === "terminated",
             submittedAt: att.submittedAt || att.updatedAt,
             tabSwitchCount: att.tabSwitchCount || 0,
@@ -2093,6 +2563,9 @@ exports.sendScores = async (req, res) => {
     if (!exam) {
       return res.status(404).json({ message: "Exam not found" });
     }
+    const qaSet = await getQaStaffEmailSet({
+      extraEmails: [exam.createdBy, req.user?.email],
+    });
 
     const collectionName = `${cleanCode}_results`;
     const resultCollection = mongoose.connection.collection(collectionName);
@@ -2106,7 +2579,7 @@ exports.sendScores = async (req, res) => {
     let failedCount = 0;
 
     for (const r of results) {
-      if (!r.studentEmail) continue;
+      if (!r.studentEmail || isQaStaffEmail(r.studentEmail, qaSet)) continue;
       try {
         const mailOptions = {
           from: `"Secure Exam Pro" <${process.env.BREVO_SMTP_SENDER || "aspiringmind05@gmail.com"}>`,

@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { execFile } = require("child_process");
+const { execFile, execFileSync } = require("child_process");
 const { promisify } = require("util");
 const AppError = require("../../utils/AppError");
 const {
@@ -31,6 +31,37 @@ function resolveConfiguredProvider() {
   return "system_native";
 }
 
+let cachedSystemFemaleVoice = null;
+
+function resolveSystemFemaleIndianVoice() {
+  if (cachedSystemFemaleVoice) return cachedSystemFemaleVoice;
+  const preferredOrder = ["Veena", "Isha", "Tara", "Sangeeta", "Kavya", "Samantha"];
+  try {
+    if (process.platform === "darwin" && fs.existsSync("/usr/bin/say")) {
+      const list = execFileSync("/usr/bin/say", ["-v", "?"], {
+        encoding: "utf8",
+        timeout: 3000,
+      });
+      const installed = new Set(
+        list
+          .split("\n")
+          .map((line) => line.trim().split(/\s+(?=[a-z]{2}_[A-Z]{2}\b|\(|#)/)[0]?.trim())
+          .filter(Boolean)
+      );
+      for (const candidate of preferredOrder) {
+        if (installed.has(candidate)) {
+          cachedSystemFemaleVoice = candidate;
+          return candidate;
+        }
+      }
+    }
+  } catch {
+    // Fall back cleanly if voice query fails
+  }
+  cachedSystemFemaleVoice = "Tara";
+  return "Tara";
+}
+
 function resolveDefaultVoice(provider, accent = "en-IN") {
   if (process.env.INTERVIEW_TTS_VOICE && process.env.INTERVIEW_TTS_VOICE.trim()) {
     return process.env.INTERVIEW_TTS_VOICE.trim();
@@ -45,8 +76,8 @@ function resolveDefaultVoice(provider, accent = "en-IN") {
   if (provider === "openai") {
     return "nova";
   }
-  // Native macOS voices verified on host: Rishi / Aman / Tara (en_IN), Samantha (en_US)
-  return isIndianEnglish ? "Rishi" : "Samantha";
+  // Prefer Indian English female voices on macOS (Veena / Isha / Tara), never male Rishi / Aman
+  return isIndianEnglish ? resolveSystemFemaleIndianVoice() : "Samantha";
 }
 
 async function synthesizeWithGoogle(text, accent) {
@@ -153,6 +184,9 @@ async function synthesizeWithOpenAI(text, accent) {
 }
 
 async function synthesizeWithSystemNative(text, accent) {
+  if (process.platform !== "darwin" || !fs.existsSync("/usr/bin/say")) {
+    throw new Error("Native macOS TTS unavailable on non-Darwin host.");
+  }
   ensureCacheDir();
   const normalized = normalizeForNaturalSpeech(text);
   const voiceName = resolveDefaultVoice("system_native", accent);
@@ -161,13 +195,17 @@ async function synthesizeWithSystemNative(text, accent) {
   const wavPath = path.join(CACHE_DIR, `tmp_${tempId}.wav`);
 
   try {
-    await execFileAsync("/usr/bin/say", ["-v", voiceName, "-r", "178", normalized, "-o", aiffPath], {
+    await execFileAsync("/usr/bin/say", ["-v", voiceName, "-r", "174", normalized, "-o", aiffPath], {
       timeout: 15000,
     });
   } catch {
-    // Retry with system default voice if selected voice name isn't present on host
-    await execFileAsync("/usr/bin/say", ["-r", "178", normalized, "-o", aiffPath], {
+    // Fallback to verified Indian English / default female voice on macOS
+    await execFileAsync("/usr/bin/say", ["-v", "Samantha", "-r", "174", normalized, "-o", aiffPath], {
       timeout: 15000,
+    }).catch(async () => {
+      await execFileAsync("/usr/bin/say", ["-r", "174", normalized, "-o", aiffPath], {
+        timeout: 15000,
+      });
     });
   }
 

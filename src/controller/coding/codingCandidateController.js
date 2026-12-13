@@ -73,7 +73,7 @@ exports.createSubmission = async (req, res, next) => {
     const dto = validateCreateSubmissionDTO(req.body);
     const idempotencyKey =
       req.headers["x-idempotency-key"] || req.body?.clientSubmissionId || null;
-    const { submission, results, summary, duplicateRetry } =
+    const { submission, results, summary, duplicateRetry, scoresHidden } =
       await codingCandidateService.createSubmission(
         req.params.attemptId,
         dto,
@@ -82,7 +82,14 @@ exports.createSubmission = async (req, res, next) => {
       );
     res
       .status(duplicateRetry ? 200 : 201)
-      .json({ success: true, submission, results, summary, duplicateRetry: Boolean(duplicateRetry) });
+      .json({
+        success: true,
+        submission,
+        results,
+        summary,
+        duplicateRetry: Boolean(duplicateRetry),
+        scoresHidden: Boolean(scoresHidden),
+      });
   } catch (err) {
     next(err);
   }
@@ -140,12 +147,12 @@ exports.finishAttempt = async (req, res, next) => {
   try {
     assertObjectId(req.params.attemptId, "attemptId");
     const isAuto = Boolean(req.body?.isAuto);
-    const { attempt, alreadySubmitted } = await codingCandidateService.finishAttempt(
+    const data = await codingCandidateService.finishAttempt(
       req.params.attemptId,
       req.authUser,
       { isAuto }
     );
-    res.status(200).json({ success: true, attempt, alreadySubmitted });
+    res.status(200).json({ success: true, ...data });
   } catch (err) {
     next(err);
   }

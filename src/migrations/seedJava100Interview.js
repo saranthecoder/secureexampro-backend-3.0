@@ -489,7 +489,7 @@ async function seedJava100Interview() {
         description:
           "Structured 10-question assessment (1 Self Introduction + 9 Core Basic Java questions), evaluated semantically out of 100 marks.",
         category: "Java Fundamentals",
-        totalDurationMinutes: 30,
+        totalDurationMinutes: 5,
         numberOfQuestions: sequenceItems.length,
         difficultyLevel: "Easy",
         allowedLanguage: "English",

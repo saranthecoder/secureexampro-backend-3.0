@@ -248,7 +248,7 @@ function validateCreateTemplateDTO(body = {}) {
     errors.push("Interview category is required.");
   }
 
-  const totalDurationMinutes = Number(body.totalDurationMinutes ?? 20);
+  const totalDurationMinutes = Number(body.totalDurationMinutes ?? 5);
   if (!Number.isFinite(totalDurationMinutes) || totalDurationMinutes < 1 || totalDurationMinutes > 300) {
     errors.push("totalDurationMinutes must be between 1 and 300.");
   }
@@ -352,6 +352,7 @@ function validateCreateTemplateDTO(body = {}) {
     allowedAttempts,
     isEnabled: body.isEnabled !== undefined ? Boolean(body.isEnabled) : true,
     allowCodeJoin: body.allowCodeJoin !== undefined ? Boolean(body.allowCodeJoin) : true,
+    isResultReleased: body.isResultReleased !== undefined ? Boolean(body.isResultReleased) : false,
     status,
   };
 }
@@ -425,6 +426,10 @@ function validateUpdateTemplateDTO(body = {}) {
       body.audioRetentionPolicy === "retain_for_review" ? "retain_for_review" : "delete_after_transcription";
   }
   if (body.instructions !== undefined) out.instructions = String(body.instructions || "").trim();
+  if (body.isResultReleased !== undefined) {
+    out.isResultReleased = Boolean(body.isResultReleased);
+    out.resultReleasedAt = out.isResultReleased ? new Date() : null;
+  }
   if (body.availableFrom !== undefined) {
     if (!body.availableFrom) out.availableFrom = null;
     else {

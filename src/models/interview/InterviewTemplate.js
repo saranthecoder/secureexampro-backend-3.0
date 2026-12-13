@@ -17,7 +17,7 @@ const interviewTemplateSchema = new mongoose.Schema(
     interviewCode: { type: String, required: true, unique: true, uppercase: true, trim: true, index: true },
     description: { type: String, default: "", trim: true },
     category: { type: String, required: true, trim: true, index: true },
-    totalDurationMinutes: { type: Number, required: true, min: 1, max: 300, default: 20 },
+    totalDurationMinutes: { type: Number, required: true, min: 1, max: 300, default: 5 },
     numberOfQuestions: { type: Number, required: true, min: 1, max: 50, default: 5 },
     difficultyLevel: {
       type: String,
@@ -57,6 +57,8 @@ const interviewTemplateSchema = new mongoose.Schema(
     allowedAttempts: { type: Number, default: 1, min: 1, max: 10 },
     isEnabled: { type: Boolean, default: true, index: true },
     allowCodeJoin: { type: Boolean, default: true },
+    isResultReleased: { type: Boolean, default: false, index: true },
+    resultReleasedAt: { type: Date, default: null },
     status: {
       type: String,
       enum: ["draft", "published", "archived"],

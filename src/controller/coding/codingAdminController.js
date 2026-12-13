@@ -415,3 +415,44 @@ exports.resetTestAttempt = async (req, res, next) => {
     next(err);
   }
 };
+
+exports.evaluateAttempt = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.attemptId, "attemptId");
+    const result = await codingAdminService.evaluateAttemptByAdmin(
+      req.params.attemptId,
+      req.body || {},
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.toggleResultRelease = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.examId, "examId");
+    const result = await codingAdminService.toggleExamResultRelease(
+      req.params.examId,
+      req.body?.isResultReleased,
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.sendCandidateReportEmail = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.attemptId, "attemptId");
+    const result = await codingAdminService.sendCandidateReportEmail(
+      req.params.attemptId,
+      req.authUser
+    );
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};

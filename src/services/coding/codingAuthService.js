@@ -1,6 +1,6 @@
 const User = require("../../models/User");
 const AppError = require("../../utils/AppError");
-const { signAuthToken } = require("../../middleware/codingAuthMiddleware");
+const { signAuthToken, verifyAuthToken } = require("../../middleware/codingAuthMiddleware");
 
 class CodingAuthService {
   async issueToken(credentials) {
@@ -98,6 +98,38 @@ class CodingAuthService {
         name: user.name,
         email: user.email,
         role: user.role,
+      },
+    };
+  }
+
+  async refreshToken(authHeader) {
+    const raw = String(authHeader || "");
+    if (!raw.startsWith("Bearer ")) {
+      throw new AppError("Missing Bearer token for refresh.", 401);
+    }
+    const token = raw.slice(7).trim();
+    const claims = verifyAuthToken(token, { allowExpired: true });
+
+    let dbUser = null;
+    if (claims.sub) {
+      dbUser = await User.findById(claims.sub).lean().catch(() => null);
+    }
+    if (!dbUser && claims.email) {
+      dbUser = await User.findOne({ email: String(claims.email).toLowerCase().trim() }).lean();
+    }
+    if (!dbUser) {
+      throw new AppError("Authenticated user account no longer exists.", 401);
+    }
+
+    const freshToken = signAuthToken(dbUser);
+    return {
+      token: freshToken,
+      user: {
+        id: dbUser._id.toString(),
+        name: dbUser.name,
+        email: dbUser.email,
+        registerId: dbUser.registerId || dbUser.rollNumber || "",
+        role: dbUser.role,
       },
     };
   }

@@ -49,6 +49,7 @@ const codingExamSettingsSchema = new mongoose.Schema(
     maxRunAttemptsPerMinute: { type: Number, default: 20, min: 1 },
     showSampleDetails: { type: Boolean, default: true },
     showHiddenPassCountOnly: { type: Boolean, default: true },
+    showScoresToCandidate: { type: Boolean, default: false },
     autoSubmitOnTimeUp: { type: Boolean, default: true },
     autoDisqualifyOnMaxViolations: { type: Boolean, default: false },
     requireAdminSubmitApproval: { type: Boolean, default: true },

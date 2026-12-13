@@ -326,16 +326,13 @@ public class Main {
       )
     );
 
-    concurrentSubmits.forEach((res, idx) => {
+    concurrentSubmits.forEach((res) => {
       assert.equal(res.status, 201);
-      if (idx === 5) {
-        assert.equal(res.data.submission.verdict, "CE");
-        assert.equal(res.data.submission.scoreAwarded, 0);
-      } else {
-        assert.equal(res.data.submission.verdict, "AC");
-        assert.equal(res.data.submission.scoreAwarded, 10);
-        assert.equal(res.data.summary.passedTestCases, 4);
-      }
+      // Candidates see only "Submitted" status without marks or test-case pass/fail scores
+      assert.equal(res.data.scoresHidden, true);
+      assert.equal(res.data.submission.verdict, "SAVED");
+      assert.equal(res.data.submission.scoreAwarded, null);
+      assert.deepEqual(res.data.results, []);
     });
 
     // 11b. Verify submission retry idempotency: retrying Q2 with same clientSubmissionId returns same submission without duplicating
@@ -374,7 +371,7 @@ public class Main {
       body: { questionId: q2Id, language: "java", sourceCode: q2Solution, submissionType: "submit" },
     });
     assert.equal(q2Sub.status, 201);
-    assert.equal(q2Sub.data.submission.verdict, "AC");
+    assert.equal(q2Sub.data.submission.verdict, "SAVED");
 
     await api(`${CODING_API}/candidate/attempts/${attemptIds[0]}/violations`, {
       method: "POST",
@@ -389,15 +386,29 @@ public class Main {
     });
     assert.equal(finRes.status, 200);
     assert.equal(finRes.data.attempt.status, "submitted");
-    assert.equal(finRes.data.attempt.totalScore, 20);
+    assert.equal(finRes.data.scoresHidden, true);
+    assert.equal(finRes.data.attempt.totalScore, null);
 
-    // 14. Admin inspects overview & candidate detailed report + CSV export
+    // 14. Admin re-runs candidate code against all test cases & inspects detailed report + CSV export
+    const evalRes = await api(`${CODING_API}/admin/attempts/${attemptIds[0]}/evaluate`, {
+      method: "POST",
+      token: adminToken,
+      body: {},
+    });
+    assert.equal(evalRes.status, 200);
+    assert.equal(evalRes.data.summary.totalScore, 20);
+    assert.equal(evalRes.data.summary.passedTestCases, 5);
+    assert.equal(evalRes.data.summary.totalTestCases, 5);
+
     const overview = await api(`${CODING_API}/admin/reports/overview?examId=${examId}`, {
       token: adminToken,
     });
     assert.equal(overview.status, 200);
     assert.equal(overview.data.dashboardStats.totalCandidates, 6);
     assert.equal(overview.data.dashboardStats.totalSubmissions, 8);
+    const cand0Row = overview.data.candidateResults.find((c) => c.attemptId === attemptIds[0]);
+    assert.equal(cand0Row.passedTestCases, 5);
+    assert.equal(cand0Row.failedTestCases, 0);
 
     const detail = await api(`${CODING_API}/admin/reports/attempts/${attemptIds[0]}`, {
       token: adminToken,
@@ -405,6 +416,8 @@ public class Main {
     assert.equal(detail.status, 200);
     assert.equal(detail.data.attempt.totalScore, 20);
     assert.equal(detail.data.attempt.percentage, 100);
+    assert.equal(detail.data.attempt.passedTestCases, 5);
+    assert.equal(detail.data.questionReports[0].testCaseBreakdown.length, 4);
     assert.equal(detail.data.securityViolations.length, 1);
 
     const csv = await api(`${CODING_API}/admin/reports/export?examId=${examId}&reportType=candidates`, {
@@ -412,6 +425,7 @@ public class Main {
     });
     assert.equal(csv.status, 200);
     assert.match(csv.text, /Phase10 Candidate 1/);
+    assert.match(csv.text, /Test Cases Passed/);
 
     // 15. Verify Live Exam Monitor, Assignable Student Directory, and Proctor Actions
     const studDir = await api(`${CODING_API}/admin/students`, { token: adminToken });
@@ -467,6 +481,61 @@ public class Main {
     });
     assert.equal(bulkReattempt.status, 200);
     assert.equal(bulkReattempt.data.deletedCount, 2);
+
+    // 17. Coding Score Release Gate -> Student Portal Reports + Mail Validation
+    const beforeReleaseRep = await api(
+      `${BASE_URL}/api/exam/student-reports/${encodeURIComponent(CANDIDATES[0].email)}`,
+      { token: candidateTokens[0] }
+    );
+    assert.equal(beforeReleaseRep.status, 200);
+    const unreleasedEntry = (beforeReleaseRep.data.reports || []).find(
+      (r) => String(r.examId) === String(examId)
+    );
+    assert.ok(unreleasedEntry);
+    assert.equal(unreleasedEntry.isResultReleased, false);
+    assert.equal(unreleasedEntry.score, null);
+
+    const releaseRes = await api(`${CODING_API}/admin/exams/${examId}/release-results`, {
+      method: "POST",
+      token: adminToken,
+      body: { isResultReleased: true },
+    });
+    assert.equal(releaseRes.status, 200);
+    assert.equal(releaseRes.data.isResultReleased, true);
+
+    const afterReleaseRep = await api(
+      `${BASE_URL}/api/exam/student-reports/${encodeURIComponent(CANDIDATES[0].email)}`,
+      { token: candidateTokens[0] }
+    );
+    assert.equal(afterReleaseRep.status, 200);
+    const releasedEntry = (afterReleaseRep.data.reports || []).find(
+      (r) => String(r.examId) === String(examId)
+    );
+    assert.ok(releasedEntry);
+    assert.equal(releasedEntry.isResultReleased, true);
+    assert.equal(releasedEntry.assessmentType, "online_coding");
+    assert.equal(releasedEntry.score, 20);
+    assert.ok(Array.isArray(releasedEntry.questionAnalysis) && releasedEntry.questionAnalysis.length >= 1);
+
+    const overviewAfterRelease = await api(`${CODING_API}/admin/reports/overview?examId=${examId}`, {
+      token: adminToken,
+    });
+    assert.equal(overviewAfterRelease.status, 200);
+    const examOption = (overviewAfterRelease.data.filterOptions?.exams || []).find(
+      (e) => String(e._id) === String(examId)
+    );
+    assert.equal(examOption?.isResultReleased, true);
+    const candRow0 = (overviewAfterRelease.data.candidateResults || []).find(
+      (c) => String(c.attemptId) === String(attemptIds[0])
+    );
+    assert.equal(candRow0?.isEmailed, false);
+
+    // Non-deliverable .local candidate address cleanly returns 400 validation error
+    const mailRejectRes = await api(`${CODING_API}/admin/attempts/${attemptIds[0]}/send-email`, {
+      method: "POST",
+      token: adminToken,
+    });
+    assert.equal(mailRejectRes.status, 400);
   });
 
   it("imports LeetCode images & class Solution Java template (Same Tree) and executes LeetCode Solution code directly", async () => {

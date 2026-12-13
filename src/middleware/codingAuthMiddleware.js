@@ -20,7 +20,13 @@ function base64UrlDecode(str) {
   return Buffer.from(padded, "base64").toString("utf8");
 }
 
-function signAuthToken(user, expiresInSeconds = 12 * 60 * 60) {
+function signAuthToken(user, expiresInSeconds) {
+  const ttl =
+    Number(expiresInSeconds) > 0
+      ? Number(expiresInSeconds)
+      : ["admin", "examiner"].includes(user.role)
+        ? 7 * 24 * 60 * 60
+        : 24 * 60 * 60;
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode({ alg: "HS256", typ: "JWT" });
   const payload = base64UrlEncode({
@@ -30,7 +36,7 @@ function signAuthToken(user, expiresInSeconds = 12 * 60 * 60) {
     registerId: user.registerId || user.rollNumber || "",
     name: user.name || "",
     iat: now,
-    exp: now + expiresInSeconds,
+    exp: now + ttl,
   });
   const sig = crypto
     .createHmac("sha256", getJwtSecret())
@@ -43,7 +49,7 @@ function signAuthToken(user, expiresInSeconds = 12 * 60 * 60) {
   return `${header}.${payload}.${sig}`;
 }
 
-function verifyAuthToken(token) {
+function verifyAuthToken(token, { allowExpired = false, maxExpiredAgeSeconds = 30 * 24 * 60 * 60 } = {}) {
   const parts = String(token || "").split(".");
   if (parts.length !== 3) {
     throw new AppError("Invalid authentication token format.", 401);
@@ -71,8 +77,13 @@ function verifyAuthToken(token) {
   }
 
   const now = Math.floor(Date.now() / 1000);
-  if (!decoded.exp || decoded.exp < now) {
-    throw new AppError("Authentication token expired.", 401);
+  if (!decoded.exp) {
+    throw new AppError("Authentication token missing expiry.", 401);
+  }
+  if (decoded.exp < now) {
+    if (!allowExpired || now - decoded.exp > maxExpiredAgeSeconds) {
+      throw new AppError("Authentication token expired.", 401);
+    }
   }
 
   return decoded;
