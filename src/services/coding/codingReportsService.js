@@ -493,7 +493,7 @@ class CodingReportsService {
       } else if (v.violationType === "WINDOW_BLUR") {
         secSummary.windowBlurs++;
         if (cEntry) cEntry.windowBlurs++;
-      } else if (v.violationType === "SUSPICIOUS_ACTIVITY") {
+      } else if (v.violationType === "SUSPICIOUS_ACTIVITY" || v.violationType === "RETURN_TIMEOUT") {
         secSummary.suspiciousActivities++;
         if (cEntry) cEntry.suspiciousActivities++;
       }

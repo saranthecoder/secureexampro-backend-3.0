@@ -555,7 +555,12 @@ exports.getExamByCode = async (req, res) => {
 
       if (existingResult) {
         return res.status(403).json({
-          message: "You have already submitted this exam.",
+          message: existingResult.terminated
+            ? existingResult.terminationReason ||
+              "Your exam was terminated due to security or proctoring violations."
+            : "You have already submitted this exam.",
+          terminated: Boolean(existingResult.terminated),
+          terminationReason: existingResult.terminationReason || "",
         });
       }
     }
@@ -698,7 +703,8 @@ exports.submitExam = async (req, res) => {
       fullScreenExitCount = 0,
       screenShareViolationCount = 0,
       faceTurnTerminated = false,
-      terminatedByAdmin = false
+      terminatedByAdmin = false,
+      terminationReason = ""
     } = req.body;
 
     const exam = await Exam.findOne({ examCode });
@@ -731,6 +737,7 @@ exports.submitExam = async (req, res) => {
           negativeMarks: alreadySubmitted.negativeMarks || 0,
           totalMarks: alreadySubmitted.totalMarks || 0,
           terminated: alreadySubmitted.terminated || false,
+          terminationReason: alreadySubmitted.terminationReason || "",
           storedIn: collectionName
         });
       }
@@ -824,8 +831,18 @@ exports.submitExam = async (req, res) => {
       score = Number((positiveMarks - negativeMarksObtained).toFixed(2));
     }
 
-    // Auto-terminate rule (only if terminated explicitly by Admin)
-    let finalTerminated = terminatedByAdmin || false;
+    // Auto-terminate rule (admin termination, face proctoring, or fullscreen/tab-switch 3-strike / 5s grace expiry)
+    let finalTerminated = Boolean(terminatedByAdmin || terminated || faceTurnTerminated);
+    const finalTerminationReason = finalTerminated
+      ? String(
+          terminationReason ||
+            (terminatedByAdmin
+              ? "Terminated by administrator."
+              : faceTurnTerminated
+                ? "Terminated due to face/proctoring violation."
+                : "Terminated due to exiting fullscreen or switching tabs.")
+        ).slice(0, 300)
+      : "";
 
     await DynamicResult.create({
       examCode: examCode.toUpperCase(),
@@ -844,6 +861,7 @@ exports.submitExam = async (req, res) => {
       negativeMarks: negativeMarksObtained,
       totalMarks,
       terminated: finalTerminated,
+      terminationReason: finalTerminationReason,
       tabSwitched,
       tabSwitchCount,
       faceWarningCount,

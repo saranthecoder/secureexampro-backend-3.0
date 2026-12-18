@@ -79,6 +79,8 @@ const interviewSessionSchema = new mongoose.Schema(
     terminatedBy: { type: String, default: "" },
     terminationReason: { type: String, default: "" },
     terminatedAt: { type: Date, default: null },
+    tabSwitchCount: { type: Number, default: 0, min: 0 },
+    fullScreenExitCount: { type: Number, default: 0, min: 0 },
 
     preloadedQuestions: {
       type: [preloadedQuestionSchema],

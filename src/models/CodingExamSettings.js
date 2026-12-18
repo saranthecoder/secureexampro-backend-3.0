@@ -21,7 +21,7 @@ const codingExamSettingsSchema = new mongoose.Schema(
     thresholdAction: {
       type: String,
       enum: ["warn", "flag_review", "disable_attempts", "auto_submit"],
-      default: "flag_review",
+      default: "disable_attempts",
     },
     disableClipboard: { type: Boolean, default: true },
     clipboardRestrictions: {
@@ -51,7 +51,7 @@ const codingExamSettingsSchema = new mongoose.Schema(
     showHiddenPassCountOnly: { type: Boolean, default: true },
     showScoresToCandidate: { type: Boolean, default: false },
     autoSubmitOnTimeUp: { type: Boolean, default: true },
-    autoDisqualifyOnMaxViolations: { type: Boolean, default: false },
+    autoDisqualifyOnMaxViolations: { type: Boolean, default: true },
     requireAdminSubmitApproval: { type: Boolean, default: true },
     // Output comparison configuration
     outputComparison: {

@@ -60,20 +60,44 @@ class ViolationService {
 
     const nextTotalViolations = (attempt.violationCount || 0) + 1;
 
+    const configuredExplicitAction = settings?.thresholdAction;
+    const isExplicitNonBlockingPolicy =
+      configuredExplicitAction === "warn" ||
+      configuredExplicitAction === "flag_review" ||
+      configuredExplicitAction === "auto_submit";
+
     const maxTabSwitches = Number(settings?.maxTabSwitches || 3);
     const maxFullscreenExits = Number(settings?.maxFullscreenExits || 3);
+    const maxCombinedStrikes = Math.min(3, Math.max(1, maxTabSwitches), Math.max(1, maxFullscreenExits));
+    const combinedStrikes = nextTabSwitchCount + nextFullscreenExitCount;
     const overallThreshold = Number(settings?.violationThreshold || 5);
 
-    // Resolve configured threshold action (keep legacy autoDisqualifyOnMaxViolations compatible)
-    let configuredAction = settings?.thresholdAction || "flag_review";
-    if (!settings?.thresholdAction && settings?.autoDisqualifyOnMaxViolations) {
+    // Default policy terminates directly on threshold breach unless exam explicitly opted into another action
+    let configuredAction = configuredExplicitAction || "disable_attempts";
+    if (!configuredExplicitAction && settings?.autoDisqualifyOnMaxViolations) {
       configuredAction = "disable_attempts";
     }
 
     let thresholdBreached = false;
     let thresholdReason = "";
 
-    if (dto.violationType === "TAB_SWITCH" && nextTabSwitchCount >= maxTabSwitches) {
+    if (dto.violationType === "RETURN_TIMEOUT") {
+      thresholdBreached = true;
+      configuredAction = "disable_attempts";
+      thresholdReason =
+        dto.details || "Candidate failed to return to fullscreen / exam tab within 5 seconds.";
+    } else if (
+      !isExplicitNonBlockingPolicy &&
+      ["TAB_SWITCH", "WINDOW_BLUR", "FULLSCREEN_EXIT"].includes(dto.violationType) &&
+      combinedStrikes >= maxCombinedStrikes
+    ) {
+      thresholdBreached = true;
+      configuredAction = "disable_attempts";
+      thresholdReason = `Fullscreen exit or tab-switch limit reached (${combinedStrikes}/${maxCombinedStrikes}). Direct termination enforced.`;
+    } else if (
+      (dto.violationType === "TAB_SWITCH" || (!isExplicitNonBlockingPolicy && dto.violationType === "WINDOW_BLUR")) &&
+      nextTabSwitchCount >= maxTabSwitches
+    ) {
       thresholdBreached = true;
       thresholdReason = `Tab switch events (${nextTabSwitchCount}) reached limit (${maxTabSwitches})`;
     } else if (dto.violationType === "FULLSCREEN_EXIT" && nextFullscreenExitCount >= maxFullscreenExits) {

@@ -20,6 +20,7 @@ const ALLOWED_VIOLATION_TYPES = [
   "CAMERA_ALERT",
   "NOISE_ALERT",
   "NETWORK_DROP",
+  "RETURN_TIMEOUT",
 ];
 const ALLOWED_THRESHOLD_ACTIONS = ["warn", "flag_review", "disable_attempts", "auto_submit"];
 const ALLOWED_REVIEW_STATUSES = ["pending_review", "acknowledged", "cleared", "confirmed_violation"];

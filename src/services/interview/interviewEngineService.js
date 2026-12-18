@@ -36,6 +36,8 @@ function buildSanitizedSessionPayload(sessionDoc, template, responses = []) {
     status: s.status,
     terminated: s.status === "terminated",
     terminationReason: s.terminationReason || "",
+    tabSwitchCount: Number(s.tabSwitchCount || 0),
+    fullScreenExitCount: Number(s.fullScreenExitCount || 0),
     currentQuestionIndex: s.currentQuestionIndex,
     totalQuestions: totalQ,
     currentSubTurn: s.currentSubTurn,
@@ -853,14 +855,23 @@ class InterviewEngineService {
     };
   }
 
-  async finishSession(sessionId, authUser, { reason = "completed", tabSessionId = "" } = {}) {
+  async finishSession(
+    sessionId,
+    authUser,
+    { reason = "completed", terminationReason = "", terminatedBy = "", tabSwitchCount, fullScreenExitCount, tabSessionId = "" } = {}
+  ) {
     let session = await sessionRepo.findByIdMutable(sessionId);
     this.assertSessionOwnership(session, authUser);
     const template = await templateRepo.findById(session.templateId);
 
     if (session.conversationState !== "COMPLETED") {
       session = await this.enforceSingleSessionLock(session, tabSessionId);
-      session = await this.finalizeSessionDocument(session, template, reason);
+      session = await this.finalizeSessionDocument(session, template, reason, {
+        terminationReason,
+        terminatedBy,
+        tabSwitchCount,
+        fullScreenExitCount,
+      });
     }
 
     const [responses, rawReport] = await Promise.all([
@@ -873,7 +884,7 @@ class InterviewEngineService {
     };
   }
 
-  async finalizeSessionDocument(session, template, finishStatus = "completed") {
+  async finalizeSessionDocument(session, template, finishStatus = "completed", terminationMeta = {}) {
     const now = new Date();
     const preloaded = session.preloadedQuestions || [];
     const [evals, responses] = await Promise.all([
@@ -1117,6 +1128,26 @@ class InterviewEngineService {
         : finishStatus === "auto_submitted"
           ? "auto_submitted"
           : "completed";
+    if (finishStatus === "terminated") {
+      session.terminatedAt = session.terminatedAt || now;
+      session.terminationReason = String(
+        terminationMeta?.terminationReason ||
+          session.terminationReason ||
+          "Terminated due to exiting fullscreen or switching tabs."
+      ).slice(0, 300);
+      session.terminatedBy = String(
+        terminationMeta?.terminatedBy || session.terminatedBy || "proctoring_guard"
+      ).slice(0, 120);
+    }
+    if (Number.isFinite(Number(terminationMeta?.tabSwitchCount))) {
+      session.tabSwitchCount = Math.max(Number(session.tabSwitchCount || 0), Number(terminationMeta.tabSwitchCount));
+    }
+    if (Number.isFinite(Number(terminationMeta?.fullScreenExitCount))) {
+      session.fullScreenExitCount = Math.max(
+        Number(session.fullScreenExitCount || 0),
+        Number(terminationMeta.fullScreenExitCount)
+      );
+    }
     session.completedAt = now;
     session.remainingSecondsSnapshot = 0;
     session.lastInterviewerMessage = { text: closingMsg, subTurn: "closing", generatedAt: now };
@@ -1162,7 +1193,10 @@ class InterviewEngineService {
       weaknesses: Array.from(weaknesses).slice(0, 6),
       areasForImprovement: Array.from(improvements).slice(0, 6),
       studyRecommendations: Array.from(studyTopics).slice(0, 6),
-      overallFeedback: `Completed ${evalByQuestion.size} of ${preloaded.length} preloaded questions with ${percentage}% overall score (${recommendation}).`,
+      overallFeedback:
+        finishStatus === "terminated"
+          ? `Interview terminated (${session.terminationReason || "security violation"}). Completed ${evalByQuestion.size} of ${preloaded.length} preloaded questions with ${percentage}% overall score.`
+          : `Completed ${evalByQuestion.size} of ${preloaded.length} preloaded questions with ${percentage}% overall score (${recommendation}).`,
       questionWiseResults,
       isReleasedToCandidate: Boolean(template?.isResultReleased),
       generatedAt: now,

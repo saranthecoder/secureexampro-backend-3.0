@@ -127,6 +127,10 @@ const resultSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  terminationReason: {
+    type: String,
+    default: ""
+  },
 
   isEmailed: {
     type: Boolean,

@@ -23,6 +23,7 @@ const examViolationSchema = new mongoose.Schema(
         "CAMERA_ALERT",
         "NOISE_ALERT",
         "NETWORK_DROP",
+        "RETURN_TIMEOUT",
       ],
       required: true,
     },

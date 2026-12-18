@@ -148,6 +148,10 @@ exports.finishSession = async (req, res, next) => {
     assertObjectId(req.params.sessionId, "sessionId");
     const data = await interviewEngineService.finishSession(req.params.sessionId, req.authUser, {
       reason: req.body?.reason || "completed",
+      terminationReason: req.body?.terminationReason || "",
+      terminatedBy: req.body?.terminatedBy || "",
+      tabSwitchCount: req.body?.tabSwitchCount,
+      fullScreenExitCount: req.body?.fullScreenExitCount,
       tabSessionId: getTabSessionId(req),
     });
     res.status(200).json({ success: true, ...data });
