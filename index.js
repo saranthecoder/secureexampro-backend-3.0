@@ -1,7 +1,9 @@
 require("dotenv").config();
+const http = require("http");
 const express = require("express");
 const app = express();
 const connectDB = require("./src/config/db");
+const proctorStreamHub = require("./src/services/proctorStreamHub");
 
 const authRoutes = require("./src/routes/authRoutes");
 const examRoutes = require("./src/routes/examRoutes");
@@ -29,9 +31,12 @@ app.get("/", (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const server = http.createServer(app);
+proctorStreamHub.attach(server);
 
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+  console.log(`📡 Live Proctor WebSocket signaling enabled at /ws/proctor`);
   console.log(`📧 Mail config: BREVO_API_KEY=${process.env.BREVO_API_KEY ? "SET(" + process.env.BREVO_API_KEY.length + " chars)" : "NOT SET"}`);
   console.log(`📧 Mail config: BREVO_SMTP_KEY=${process.env.BREVO_SMTP_KEY ? "SET(" + process.env.BREVO_SMTP_KEY.length + " chars)" : "NOT SET"}`);
   console.log(`📧 Mail config: BREVO_SMTP_USER=${process.env.BREVO_SMTP_USER || "NOT SET"}`);
