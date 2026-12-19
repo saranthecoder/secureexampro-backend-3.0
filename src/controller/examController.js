@@ -268,6 +268,9 @@ exports.createExam = async (req, res) => {
       maxFullScreenExits: Number(req.body.maxFullScreenExits || 3),
       dispatchPolicy: req.body.dispatchPolicy || "manual",
       assessmentType: req.body.assessmentType || "standard",
+      notepadEvalMode: "syntax_logic",
+      syntaxWeightPercent: Number(req.body.syntaxWeightPercent ?? 50),
+      logicWeightPercent: Number(req.body.logicWeightPercent ?? 50),
       questionSets: parsedSets
     });
 
@@ -1784,12 +1787,12 @@ exports.evaluatePaperCodeCandidate = async (req, res) => {
 
     res.json({
       success: true,
-      message: `Compiler evaluation completed for ${evaluated.studentName}: ${evaluated.score}/${evaluated.totalMarks} marks.`,
+      message: `Syntax & Logic evaluation completed for ${evaluated.studentName}: ${evaluated.score}/${evaluated.totalMarks} marks (Syntax ${evaluated.syntaxTotalMarks}, Logic ${evaluated.logicTotalMarks}).`,
       ...evaluated,
     });
   } catch (error) {
     console.error("evaluatePaperCodeCandidate error:", error);
-    res.status(500).json({ message: error.message || "Compiler evaluation failed." });
+    res.status(500).json({ message: error.message || "Syntax & Logic evaluation failed." });
   }
 };
 
@@ -2383,42 +2386,53 @@ exports.getStudentReports = async (req, res) => {
       const subsList = Array.isArray(resultDoc.codeSubmissions) ? resultDoc.codeSubmissions : [];
       if (resultDoc.isCompilerEvaluated && subsList.length > 0) {
         subsList.forEach((sub, sIdx) => {
-          const isCorrect = sub.verdict === "AC";
+          const isSyntaxLogic = sub.evaluationMode === "syntax_logic" || sub.syntaxMaxMarks !== undefined;
+          const isCorrect = sub.verdict === "PASS" || sub.verdict === "AC";
           const isPartial = !isCorrect && Number(sub.scoreAwarded || 0) > 0;
-          const visibleCases = (Array.isArray(sub.testCaseResults) ? sub.testCaseResults : [])
-            .filter((tc) => !tc.isHidden)
-            .map((tc) => ({
-              caseNumber: tc.caseNumber,
-              passed: tc.passed,
-              status: tc.status,
-              input: tc.input,
-              expectedOutput: tc.expectedOutput,
-              actualOutput: tc.actualOutput,
-              marksAwarded: tc.marksAwarded,
-              maxMarks: tc.maxMarks,
-            }));
+          const visibleCases = isSyntaxLogic
+            ? []
+            : (Array.isArray(sub.testCaseResults) ? sub.testCaseResults : [])
+                .filter((tc) => !tc.isHidden)
+                .map((tc) => ({
+                  caseNumber: tc.caseNumber,
+                  passed: tc.passed,
+                  status: tc.status,
+                  input: tc.input,
+                  expectedOutput: tc.expectedOutput,
+                  actualOutput: tc.actualOutput,
+                  marksAwarded: tc.marksAwarded,
+                  maxMarks: tc.maxMarks,
+                }));
+          const explanationText = isSyntaxLogic
+            ? sub.verdict === "SYNTAX_ERROR"
+              ? `Syntax / Compilation Failed (0 Marks Awarded):\n${sub.compileError || "Syntax Error"}`
+              : `Syntax & Compilation: ${sub.syntaxScore ?? 0}/${sub.syntaxMaxMarks ?? 0} | Logic Evaluation: ${sub.logicScore ?? 0}/${sub.logicMaxMarks ?? 0}\n${sub.logicSummary || ""}`
+            : sub.compileError
+              ? `Compilation Error:\n${sub.compileError}`
+              : sub.runtimeError
+                ? `Runtime Error:\n${sub.runtimeError}`
+                : `Verdict: ${sub.verdict} | Test Cases Passed: ${sub.totalTestCasesPassed || 0}/${sub.totalTestCasesCount || 0}`;
+
           questionAnalysis.push({
             questionId: sub.questionId || `paper_q_${sIdx + 1}`,
-            section: `${resultDoc.assignedSet || "Assigned Set"} - Compiler Evaluated`,
+            section: `${resultDoc.assignedSet || "Assigned Set"} - ${isSyntaxLogic ? "Syntax & Logic Evaluated" : "Evaluated"}`,
             questionText: sub.questionTitle || `Question ${sIdx + 1}`,
             options: {},
             codeSnippet: sub.code || "",
             imageUrl: "",
-            explanation: sub.compileError
-              ? `Compilation Error:\n${sub.compileError}`
-              : sub.runtimeError
-                ? `Runtime Error:\n${sub.runtimeError}`
-                : `Verdict: ${sub.verdict} | Test Cases Passed: ${sub.totalTestCasesPassed || 0}/${sub.totalTestCasesCount || 0} (Open ${sub.openTestCasesPassed || 0}/${sub.openTestCasesTotal || 0}, Hidden ${sub.hiddenTestCasesPassed || 0}/${sub.hiddenTestCasesTotal || 0})`,
+            explanation: explanationText,
             questionType: "CODING",
-            correctAnswer: `Expected Pass (${sub.totalTestCasesCount || 0} Cases)`,
-            studentAnswer: `${sub.verdict}: ${sub.scoreAwarded || 0}/${sub.maxMarks || 0} Marks (${sub.totalTestCasesPassed || 0}/${sub.totalTestCasesCount || 0} Cases Passed)`,
+            correctAnswer: isSyntaxLogic ? "Clean Compilation + Valid Program Logic" : `Expected Pass (${sub.totalTestCasesCount || 0} Cases)`,
+            studentAnswer: isSyntaxLogic
+              ? `${sub.verdict}: ${sub.scoreAwarded || 0}/${sub.maxMarks || 0} Marks (Syntax ${sub.syntaxScore ?? 0}/${sub.syntaxMaxMarks ?? 0}, Logic ${sub.logicScore ?? 0}/${sub.logicMaxMarks ?? 0})`
+              : `${sub.verdict}: ${sub.scoreAwarded || 0}/${sub.maxMarks || 0} Marks`,
             marks: sub.maxMarks || 0,
             awardedMarks: sub.scoreAwarded || 0,
             verdict: sub.verdict || "PENDING",
             compileError: sub.compileError || "",
             runtimeError: sub.runtimeError || "",
-            testCasesPassed: sub.totalTestCasesPassed || 0,
-            testCasesTotal: sub.totalTestCasesCount || 0,
+            testCasesPassed: 0,
+            testCasesTotal: 0,
             visibleCaseResults: visibleCases,
             negativeMarks: 0,
             isCorrect,

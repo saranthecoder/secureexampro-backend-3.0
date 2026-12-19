@@ -152,6 +152,18 @@ const resultSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  syntaxTotalMarks: {
+    type: Number,
+    default: 0
+  },
+  logicTotalMarks: {
+    type: Number,
+    default: 0
+  },
+  evaluationMode: {
+    type: String,
+    default: "syntax_logic"
+  },
   totalCodingScore: {
     type: Number,
     default: 0

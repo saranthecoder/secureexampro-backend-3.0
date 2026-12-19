@@ -53,6 +53,9 @@ const examSchema = new mongoose.Schema({
   maxFullScreenExits: { type: Number, default: 3 },
   dispatchPolicy: { type: String, enum: ["automatic", "manual", "none"], default: "none" },
   assessmentType: { type: String, enum: ["standard", "online_coding", "paper_code", "coding_hybrid"], default: "standard" },
+  notepadEvalMode: { type: String, enum: ["syntax_logic"], default: "syntax_logic" },
+  syntaxWeightPercent: { type: Number, default: 50, min: 0, max: 100 },
+  logicWeightPercent: { type: Number, default: 50, min: 0, max: 100 },
   questionSets: [{
     setName: { type: String, required: true },
     instructions: { type: String, default: "" },
@@ -62,6 +65,7 @@ const examSchema = new mongoose.Schema({
     sampleInputOutput: { type: String, default: "" },
     driveUrl: { type: String, default: "" },
     codeTemplate: { type: String, default: "" },
+    logicHint: { type: String, default: "" },
     starterTemplates: {
       java: { type: String, default: "" },
       python: { type: String, default: "" },
@@ -86,6 +90,7 @@ const examSchema = new mongoose.Schema({
       problemStatement: { type: String, default: "" },
       sampleInputOutput: { type: String, default: "" },
       instructions: { type: String, default: "" },
+      logicHint: { type: String, default: "" },
       starterTemplates: {
         java: { type: String, default: "" },
         python: { type: String, default: "" },
