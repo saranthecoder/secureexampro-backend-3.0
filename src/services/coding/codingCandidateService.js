@@ -5,6 +5,7 @@ const codingQuestionRepo = require("../../repositories/coding/codingQuestionRepo
 const codingAttemptRepo = require("../../repositories/coding/codingAttemptRepository");
 const judgeService = require("./judgeService");
 const violationService = require("./violationService");
+const { findStudentSeat } = require("../seatingAllocationService");
 const {
   computeSubmissionScore,
   aggregateAttemptScore,
@@ -500,7 +501,18 @@ class CodingCandidateService {
       : new Date(Math.min(durationDeadline, examEndMs));
 
     const questionPool = await codingQuestionRepo.findByExamId(exam._id);
-    const chosenQuestions = this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
+    const seat = await findStudentSeat(exam.examCode, authUser.email, authUser.registerId);
+    let chosenQuestions;
+    if (seat?.assignedQuestionIds?.length > 0) {
+      const poolMap = new Map(questionPool.map((q) => [q._id.toString(), q]));
+      const fromSeat = seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean);
+      chosenQuestions =
+        fromSeat.length > 0
+          ? fromSeat
+          : this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
+    } else {
+      chosenQuestions = this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
+    }
     const assignedQuestionIds = chosenQuestions.map((q) => q._id);
     const computedMaxScore =
       chosenQuestions.length > 0
@@ -586,14 +598,24 @@ class CodingCandidateService {
       codingQuestionRepo.findSampleTestCasesByExam(exam._id),
     ]);
 
-    if (!attempt.assignedQuestionIds?.length && poolQuestions.length > 0 && Number(exam.questionsPerCandidate || 0) > 0) {
-      const drawn = this.selectRandomQuestions(poolQuestions, exam.questionsPerCandidate);
-      const drawnIds = drawn.map((q) => q._id);
-      const drawnMax = drawn.reduce((sum, q) => sum + Number(q.maxMarks || 0), 0);
-      attempt = await codingAttemptRepo.updateAttemptById(attempt._id, {
-        assignedQuestionIds: drawnIds,
-        maxScore: drawnMax,
-      });
+    const seat = await findStudentSeat(exam.examCode, authUser.email, authUser.registerId);
+    if (!attempt.assignedQuestionIds?.length && poolQuestions.length > 0) {
+      let drawn = [];
+      if (seat?.assignedQuestionIds?.length > 0) {
+        const poolMap = new Map(poolQuestions.map((q) => [q._id.toString(), q]));
+        drawn = seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean);
+      }
+      if (drawn.length === 0 && Number(exam.questionsPerCandidate || 0) > 0) {
+        drawn = this.selectRandomQuestions(poolQuestions, exam.questionsPerCandidate);
+      }
+      if (drawn.length > 0) {
+        const drawnIds = drawn.map((q) => q._id);
+        const drawnMax = drawn.reduce((sum, q) => sum + Number(q.maxMarks || 0), 0);
+        attempt = await codingAttemptRepo.updateAttemptById(attempt._id, {
+          assignedQuestionIds: drawnIds,
+          maxScore: drawnMax,
+        });
+      }
     }
 
     const questions = this.scopeQuestionsToAttempt(poolQuestions, attempt);
@@ -663,6 +685,15 @@ class CodingCandidateService {
       requireAdminSubmitApproval: settings?.requireAdminSubmitApproval !== false,
       lastActiveQuestionId: attempt.lastActiveQuestionId || null,
       lastSavedAt: attempt.lastSavedAt || null,
+      seatInfo: seat
+        ? {
+            roomName: seat.roomName,
+            row: seat.row,
+            col: seat.col,
+            seatLabel: seat.seatLabel,
+            assignedSet: seat.assignedSet || "",
+          }
+        : null,
       settings,
       questions: sanitizedQuestions,
       savedDrafts: attempt.savedDrafts || [],

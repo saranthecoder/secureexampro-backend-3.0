@@ -9,6 +9,9 @@ const authRoutes = require("./src/routes/authRoutes");
 const examRoutes = require("./src/routes/examRoutes");
 const codingRoutes = require("./src/routes/codingRoutes");
 const interviewRoutes = require("./src/routes/interviewRoutes");
+const classroomRoutes = require("./src/routes/classroomRoutes");
+const { syncScheduledClassrooms } = require("./src/services/classroomSessionService");
+const examController = require("./src/controller/examController");
 const cors = require("cors");
 
 connectDB();
@@ -25,6 +28,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/exam", examRoutes);
 app.use("/api/coding", codingRoutes);
 app.use("/api/interview", interviewRoutes);
+app.use("/api/classroom", classroomRoutes);
 
 app.get("/", (req, res) => {
   res.send("Exam Backend Running");
@@ -41,4 +45,20 @@ server.listen(PORT, () => {
   console.log(`📧 Mail config: BREVO_SMTP_KEY=${process.env.BREVO_SMTP_KEY ? "SET(" + process.env.BREVO_SMTP_KEY.length + " chars)" : "NOT SET"}`);
   console.log(`📧 Mail config: BREVO_SMTP_USER=${process.env.BREVO_SMTP_USER || "NOT SET"}`);
   console.log(`📧 Mail config: BREVO_SMTP_SENDER=${process.env.BREVO_SMTP_SENDER || "NOT SET"}`);
+
+  // Check scheduled Classroom rounds every 1s so exact start/end times auto-launch/close right on time
+  let classroomSyncInFlight = false;
+  setInterval(() => {
+    const mongoose = require("mongoose");
+    if (mongoose.connection.readyState !== 1) return;
+    if (classroomSyncInFlight) return;
+    classroomSyncInFlight = true;
+    syncScheduledClassrooms(null, examController.syncSeatingSetAllocations)
+      .catch((err) => {
+        console.error("Scheduled classroom sync error:", err.message);
+      })
+      .finally(() => {
+        classroomSyncInFlight = false;
+      });
+  }, 1000);
 });

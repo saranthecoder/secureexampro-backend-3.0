@@ -1,9 +1,11 @@
 const mongoose = require("mongoose");
 const Exam = require("../models/Exam");
 const Result = require("../models/Result");
+const User = require("../models/User");
 const XLSX = require("xlsx");
 const fs = require("fs");
 const { getQaStaffEmailSet, isQaStaffEmail, buildQaEmailExclusionList } = require("../utils/qaFilter");
+const { findStudentSeat } = require("../services/seatingAllocationService");
 const {
   computeSetMaxMarks,
   sanitizeQuestionSetsForStudent,
@@ -72,7 +74,7 @@ exports.createExam = async (req, res) => {
   try {
     const { title, examCode, duration, startTime, endTime, adminEmail, createdBy, cameraMonitor } = req.body;
 
-    examCodeUpper = examCode.toUpperCase().trim();
+    const examCodeUpper = examCode.toUpperCase().trim();
 
     // 🔥 Check if examCode already exists
     const existingExam = await Exam.findOne({ examCode: examCodeUpper });
@@ -625,7 +627,31 @@ exports.getExamByCode = async (req, res) => {
     const isPaperCodeExam =
       exam.assessmentType === "paper_code" || exam.assessmentType === "coding_hybrid";
 
-    const questionsForStudent = isPaperCodeExam
+    let seatInfo = null;
+    if (cleanEmail || req.query?.registerId) {
+      seatInfo = await findStudentSeat(exam.examCode, cleanEmail, req.query?.registerId || "");
+      if (!seatInfo && cleanEmail) {
+        const stuUser = await User.findOne({ email: cleanEmail }).select("registerId rollNumber").lean();
+        const fallbackReg = stuUser?.registerId || stuUser?.rollNumber || "";
+        if (fallbackReg) {
+          seatInfo = await findStudentSeat(exam.examCode, cleanEmail, fallbackReg);
+        }
+      }
+    }
+
+    if (isPaperCodeExam && seatInfo?.assignedSet && cleanEmail) {
+      const candKey = `${exam.examCode.toUpperCase()}-${cleanEmail}`;
+      activeCandidates[candKey] = {
+        ...(activeCandidates[candKey] || { name: seatInfo.studentName || "Candidate", timestamp: Date.now() }),
+        assignedSet: seatInfo.assignedSet,
+        codingPhase:
+          activeCandidates[candKey]?.codingPhase && activeCandidates[candKey].codingPhase !== "lobby"
+            ? activeCandidates[candKey].codingPhase
+            : "paper_writing",
+      };
+    }
+
+    let questionsForStudent = isPaperCodeExam
       ? []
       : (exam.questions || []).map((q) => {
       const qText = (q.question || q["Question"] || q.title || q["Problem Statement"] || "").toString().trim();
@@ -649,9 +675,87 @@ exports.getExamByCode = async (req, res) => {
         isMultipleCorrect: q.isMultipleCorrect || false,
         questionType: (q.questionType || q["Question Type"] || (q.isMultipleCorrect ? "MSQ" : "MCQ")).toString().trim().toUpperCase(),
         negativeMarks: Number(q.negativeMarks || q["Negative Marks"] || 0),
-        marks: Number(q.marks || q["Marks"] || 1),
+      marks: Number(q.marks || q["Marks"] || 1),
       };
     });
+
+    if (
+      !isPaperCodeExam &&
+      Array.isArray(seatInfo?.questionOrder) &&
+      seatInfo.questionOrder.length > 0 &&
+      seatInfo.questionOrder.length <= questionsForStudent.length
+    ) {
+      const optOrderMap =
+        seatInfo?.optionOrder && typeof seatInfo.optionOrder === "object"
+          ? seatInfo.optionOrder
+          : {};
+      const ordered = seatInfo.questionOrder
+        .map((idx) => {
+          const origQ = questionsForStudent[idx];
+          if (!origQ) return null;
+          const perm = optOrderMap[String(idx)];
+          if (
+            Array.isArray(perm) &&
+            Array.isArray(origQ.options) &&
+            perm.length === origQ.options.length &&
+            origQ.options.length > 1
+          ) {
+            // Only shuffle when answers are stored as option text (not single letters A/B/C/D)
+            const origRaw = exam.questions?.[idx];
+            const ansTokens = String(origRaw?.correctAnswer || "")
+              .split(",")
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean);
+            const isLetterKeyed =
+              ansTokens.length > 0 &&
+              ansTokens.every((tok) => tok.length === 1 && tok >= "A" && tok <= "Z");
+            if (!isLetterKeyed) {
+              const shuffledOpts = perm.map((oi) => origQ.options[oi]).filter((v) => v !== undefined);
+              if (shuffledOpts.length === origQ.options.length) {
+                return { ...origQ, options: shuffledOpts };
+              }
+            }
+          }
+          return origQ;
+        })
+        .filter(Boolean);
+      if (ordered.length > 0) {
+        questionsForStudent = ordered;
+      }
+    }
+
+    const sanitizedSets = sanitizeQuestionSetsForStudent(exam.questionSets || []);
+    if (isPaperCodeExam && seatInfo?.assignedSet && sanitizedSets.length > 0) {
+      const hasExactSet = sanitizedSets.some(
+        (s) => String(s.setName || "").trim().toLowerCase() === String(seatInfo.assignedSet).trim().toLowerCase()
+      );
+      if (!hasExactSet) {
+        const baseTemplate =
+          sanitizedSets.find(
+            (s) =>
+              seatInfo.sourceSetName &&
+              String(s.setName || "").trim().toLowerCase() === String(seatInfo.sourceSetName).trim().toLowerCase()
+          ) || sanitizedSets[0];
+        if (baseTemplate) {
+          sanitizedSets.push({
+            ...baseTemplate,
+            setName: seatInfo.assignedSet,
+            problems: Array.isArray(baseTemplate.problems) ? [...baseTemplate.problems] : [],
+          });
+        }
+      }
+    }
+
+    if (isPaperCodeExam && Array.isArray(seatInfo?.questionOrder) && seatInfo.questionOrder.length > 0) {
+      for (const s of sanitizedSets) {
+        if (Array.isArray(s.problems) && s.problems.length > 1) {
+          const validIndices = seatInfo.questionOrder.filter((idx) => idx >= 0 && idx < s.problems.length);
+          if (validIndices.length > 0 && validIndices.length <= s.problems.length) {
+            s.problems = validIndices.map((idx) => s.problems[idx]);
+          }
+        }
+      }
+    }
 
     res.json({
       title: exam.title,
@@ -670,7 +774,17 @@ exports.getExamByCode = async (req, res) => {
       maxTabSwitches: exam.maxTabSwitches || 3,
       maxFullScreenExits: exam.maxFullScreenExits || 3,
       assessmentType: exam.assessmentType || "standard",
-      questionSets: sanitizeQuestionSetsForStudent(exam.questionSets || []),
+      questionSets: sanitizedSets,
+      seatInfo: seatInfo
+        ? {
+            roomName: seatInfo.roomName,
+            row: seatInfo.row,
+            col: seatInfo.col,
+            seatLabel: seatInfo.seatLabel,
+            assignedSet: seatInfo.assignedSet || "",
+            questionOrder: seatInfo.questionOrder || [],
+          }
+        : null,
       hasNegativeMarking,
       maxNegativeMark,
       serverTime: now
@@ -755,7 +869,10 @@ exports.submitExam = async (req, res) => {
     const cleanStudentEmail = String(studentEmail || "").toLowerCase().trim();
     const candKeyForSubmit = `${examCode.toUpperCase()}-${cleanStudentEmail}`;
     const activeMeta = activeCandidates[candKeyForSubmit] || {};
-    const resolvedAssignedSet = String(assignedSet || activeMeta.assignedSet || "").trim();
+    const submitSeat = cleanStudentEmail
+      ? await findStudentSeat(examCode, cleanStudentEmail, studentRollNumber || "")
+      : null;
+    const resolvedAssignedSet = String(assignedSet || activeMeta.assignedSet || submitSeat?.assignedSet || "").trim();
 
     let normalizedPaperSubmissions = [];
     if (isPaperCodeSubmission) {
@@ -766,14 +883,22 @@ exports.submitExam = async (req, res) => {
       normalizedPaperSubmissions = normalizeSubmittedPaperAnswers(
         exam,
         resolvedAssignedSet,
-        incomingDrafts
+        incomingDrafts,
+        submitSeat?.sourceSetName || ""
       );
-      totalMarks = computeSetMaxMarks(exam, resolvedAssignedSet);
+      totalMarks = computeSetMaxMarks(exam, resolvedAssignedSet, submitSeat?.sourceSetName || "");
       score = 0;
       positiveMarks = 0;
       negativeMarksObtained = 0;
     } else if (exam.questions && Array.isArray(exam.questions) && exam.questions.length > 0) {
-      exam.questions.forEach(q => {
+      const cbtPoolToScore =
+        Array.isArray(submitSeat?.questionOrder) &&
+        submitSeat.questionOrder.length > 0 &&
+        submitSeat.questionOrder.length < exam.questions.length
+          ? submitSeat.questionOrder.map((idx) => exam.questions[idx]).filter(Boolean)
+          : exam.questions;
+
+      cbtPoolToScore.forEach(q => {
         const questionMaxMarks = q.marks || 0;
         const questionNegMarks = q.negativeMarks || 0;
         totalMarks += questionMaxMarks;
@@ -1135,11 +1260,23 @@ exports.heartbeat = async (req, res) => {
     const key = `${examCode.toUpperCase()}-${email.toLowerCase()}`;
     const existing = activeCandidates[key] || {};
 
+    let autoSeat = null;
+    if (!existing.assignedSet) {
+      autoSeat = await findStudentSeat(examCode, email, rollNumber || "");
+    }
+    const resolvedAssignedSet = existing.assignedSet || autoSeat?.assignedSet || "";
+    const resolvedCodingPhase =
+      existing.codingPhase && existing.codingPhase !== "lobby"
+        ? existing.codingPhase
+        : resolvedAssignedSet
+          ? "paper_writing"
+          : existing.codingPhase || "lobby";
+
     const incomingDrafts = req.body?.paperDrafts;
     const nextPaperDrafts =
       incomingDrafts && Array.isArray(incomingDrafts.codeSubmissions)
         ? {
-            assignedSet: String(incomingDrafts.assignedSet || existing.assignedSet || ""),
+            assignedSet: String(incomingDrafts.assignedSet || resolvedAssignedSet || ""),
             codeSubmissions: incomingDrafts.codeSubmissions,
             updatedAt: Date.now(),
           }
@@ -1155,8 +1292,8 @@ exports.heartbeat = async (req, res) => {
       fullScreenExitCount: req.body.fullScreenExitCount || 0,
       internetIssueCount: req.body.internetIssueCount || 0,
       screenShareViolationCount: req.body.screenShareViolationCount || 0,
-      assignedSet: existing.assignedSet || "",
-      codingPhase: existing.codingPhase || "lobby",
+      assignedSet: resolvedAssignedSet,
+      codingPhase: resolvedCodingPhase,
       allowLocalIdeSwitch: existing.allowLocalIdeSwitch || false,
       paperLogicMarks: existing.paperLogicMarks || 0,
       executionOutputMarks: existing.executionOutputMarks || 0,
@@ -1295,11 +1432,25 @@ exports.checkStudentStatus = async (req, res) => {
     const { examCode, email } = req.params;
     const key = `${examCode.toUpperCase()}-${email.toLowerCase()}`;
     const cand = activeCandidates[key] || {};
+    let resolvedSet = cand.assignedSet || "";
+    let resolvedPhase = cand.codingPhase || "lobby";
+    if (!resolvedSet) {
+      const seat = await findStudentSeat(examCode, email, "");
+      if (seat?.assignedSet) {
+        resolvedSet = seat.assignedSet;
+        if (resolvedPhase === "lobby") resolvedPhase = "paper_writing";
+        activeCandidates[key] = {
+          ...(cand || { name: seat.studentName || "Candidate", timestamp: Date.now() }),
+          assignedSet: resolvedSet,
+          codingPhase: resolvedPhase,
+        };
+      }
+    }
     const isTerminated = !!terminatedStudents[key];
     res.json({
       terminated: isTerminated,
-      assignedSet: cand.assignedSet || "",
-      codingPhase: cand.codingPhase || "lobby",
+      assignedSet: resolvedSet,
+      codingPhase: resolvedPhase,
       allowLocalIdeSwitch: cand.allowLocalIdeSwitch || false
     });
   } catch (error) {
@@ -1622,10 +1773,12 @@ exports.evaluatePaperCodeCandidate = async (req, res) => {
       return res.status(404).json({ message: "No submitted notepad attempt found for this candidate." });
     }
 
+    const candSeat = await findStudentSeat(cleanCode, resultDoc.studentEmail || cleanEmail, resultDoc.studentRollNumber || "");
     const evaluated = await evaluateSinglePaperCodeCandidate({
       exam,
       resultDoc,
       resultCollection,
+      fallbackSourceSetName: candSeat?.sourceSetName || "",
     });
     invalidateExamMailStatsCache(canonicalCode);
 
@@ -1659,10 +1812,12 @@ exports.evaluateAllPaperCodeCandidates = async (req, res) => {
 
     for (const r of results) {
       try {
+        const candSeat = await findStudentSeat(cleanCode, r.studentEmail || "", r.studentRollNumber || "");
         const evalRes = await evaluateSinglePaperCodeCandidate({
           exam,
           resultDoc: r,
           resultCollection,
+          fallbackSourceSetName: candSeat?.sourceSetName || "",
         });
         evaluatedCount++;
         summary.push({
@@ -3209,6 +3364,22 @@ exports.getPaperCodePdf = async (req, res) => {
     return res.status(502).json({
       message: "Network timeout while loading question paper. Please retry.",
     });
+  }
+};
+
+exports.syncSeatingSetAllocations = (examCode, seats = []) => {
+  const cleanCode = String(examCode || "").trim().toUpperCase();
+  if (!cleanCode || !Array.isArray(seats)) return;
+  for (const s of seats) {
+    if (!s || s.blocked || !s.studentEmail || !s.assignedSet) continue;
+    const key = `${cleanCode}-${String(s.studentEmail).trim().toLowerCase()}`;
+    const existing = activeCandidates[key] || { name: s.studentName || "Candidate", timestamp: Date.now() };
+    activeCandidates[key] = {
+      ...existing,
+      assignedSet: s.assignedSet,
+      codingPhase:
+        existing.codingPhase && existing.codingPhase !== "lobby" ? existing.codingPhase : "paper_writing",
+    };
   }
 };
 

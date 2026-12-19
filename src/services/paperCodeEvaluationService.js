@@ -1,6 +1,6 @@
 const judgeService = require("./coding/judgeService");
 
-function resolveAssignedSet(exam, assignedSetName) {
+function resolveAssignedSet(exam, assignedSetName, fallbackSourceSetName = "") {
   const sets = Array.isArray(exam?.questionSets) ? exam.questionSets : [];
   if (sets.length === 0) return null;
   const cleanAssigned = String(assignedSetName || "").trim().toLowerCase();
@@ -10,7 +10,42 @@ function resolveAssignedSet(exam, assignedSetName) {
     );
     if (found) return found;
   }
+  const cleanFallback = String(fallbackSourceSetName || "").trim().toLowerCase();
+  if (cleanFallback) {
+    const fallbackFound = sets.find(
+      (s) => String(s?.setName || "").trim().toLowerCase() === cleanFallback
+    );
+    if (fallbackFound) return fallbackFound;
+  }
+  // Map Set A..Z deterministically modulo sets.length when virtual sets exceed authored sets
+  const letterMatch = cleanAssigned.match(/^set\s+([a-z])$/i);
+  if (letterMatch) {
+    const idx = letterMatch[1].toLowerCase().charCodeAt(0) - 97;
+    if (idx >= 0) return sets[idx % sets.length];
+  }
   return sets[0];
+}
+
+function matchSubmittedProblem(list = [], prob, idx) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const byId = list.find(
+    (item) => item && item.questionId && String(item.questionId) === String(prob.questionId)
+  );
+  if (byId) return byId;
+
+  const cleanTitle = String(prob?.title || "").trim().toLowerCase();
+  if (cleanTitle) {
+    const byTitle = list.find(
+      (item) => item && item.questionTitle && String(item.questionTitle).trim().toLowerCase() === cleanTitle
+    );
+    if (byTitle) return byTitle;
+  }
+
+  return (
+    list.find((item) => item && item.questionIndex !== undefined && Number(item.questionIndex) === idx) ||
+    list[idx] ||
+    null
+  );
 }
 
 function getProblemsForSet(setObj) {
@@ -78,8 +113,8 @@ function resolveProblemMaxMarks(prob, setObj) {
   return 50;
 }
 
-function computeSetMaxMarks(exam, assignedSetName) {
-  const setObj = resolveAssignedSet(exam, assignedSetName);
+function computeSetMaxMarks(exam, assignedSetName, fallbackSourceSetName = "") {
+  const setObj = resolveAssignedSet(exam, assignedSetName, fallbackSourceSetName);
   const problems = getProblemsForSet(setObj);
   return problems.reduce((sum, p) => sum + Number(p.marks || 0), 0);
 }
@@ -129,21 +164,13 @@ function sanitizeQuestionSetsForStudent(questionSets = []) {
   });
 }
 
-function normalizeSubmittedPaperAnswers(exam, assignedSetName, incomingSubmissions = []) {
-  const setObj = resolveAssignedSet(exam, assignedSetName);
+function normalizeSubmittedPaperAnswers(exam, assignedSetName, incomingSubmissions = [], fallbackSourceSetName = "") {
+  const setObj = resolveAssignedSet(exam, assignedSetName, fallbackSourceSetName);
   const problems = getProblemsForSet(setObj);
   const list = Array.isArray(incomingSubmissions) ? incomingSubmissions : [];
 
   return problems.map((prob, idx) => {
-    const match =
-      list.find(
-        (item) =>
-          item &&
-          (Number(item.questionIndex) === idx ||
-            (item.questionId && String(item.questionId) === String(prob.questionId)))
-      ) ||
-      list[idx] ||
-      null;
+    const match = matchSubmittedProblem(list, prob, idx);
 
     const code = String(match?.code ?? "");
     const tcOpenTotal = prob.testCases.filter((tc) => !tc.isHidden).length;
@@ -177,13 +204,13 @@ function normalizeSubmittedPaperAnswers(exam, assignedSetName, incomingSubmissio
 /**
  * Compiles & executes a candidate's notepad answers against all test cases of their assigned set.
  */
-async function evaluateSinglePaperCodeCandidate({ exam, resultDoc, resultCollection }) {
-  const setObj = resolveAssignedSet(exam, resultDoc?.assignedSet);
+async function evaluateSinglePaperCodeCandidate({ exam, resultDoc, resultCollection, fallbackSourceSetName = "" }) {
+  const setObj = resolveAssignedSet(exam, resultDoc?.assignedSet, fallbackSourceSetName);
   if (!setObj) {
     throw new Error("Assigned question set was not found on this exam.");
   }
 
-  const assignedSetName = setObj.setName || resultDoc?.assignedSet || "Set A";
+  const assignedSetName = resultDoc?.assignedSet || setObj.setName || "Set A";
   const problems = getProblemsForSet(setObj);
   const existingSubs = Array.isArray(resultDoc?.codeSubmissions) ? resultDoc.codeSubmissions : [];
   const evaluatedAt = new Date();
@@ -197,15 +224,7 @@ async function evaluateSinglePaperCodeCandidate({ exam, resultDoc, resultCollect
     const maxMarks = Number(prob.marks || 50);
     grandTotalMaxMarks += maxMarks;
 
-    const existing =
-      existingSubs.find(
-        (s) =>
-          s &&
-          (Number(s.questionIndex) === idx ||
-            (s.questionId && String(s.questionId) === String(prob.questionId)))
-      ) ||
-      existingSubs[idx] ||
-      null;
+    const existing = matchSubmittedProblem(existingSubs, prob, idx);
 
     const code = String(existing?.code ?? "");
     const language = String(prob.language || existing?.language || "java").trim().toLowerCase() || "java";

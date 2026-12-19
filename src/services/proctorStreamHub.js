@@ -208,6 +208,22 @@ class ProctorStreamHub {
     }
   }
 
+  broadcastRoomEvent(roomCode, payload) {
+    const cleanRoom = normalizeCode(roomCode);
+    if (!cleanRoom || !payload) return;
+
+    for (const admin of this.admins.values()) {
+      if (admin.watchScope === "__ALL__" || admin.watchScope === cleanRoom) {
+        safeJsonSend(admin.ws, payload);
+      }
+    }
+    for (const student of this.students.values()) {
+      if (student.examCode === cleanRoom) {
+        safeJsonSend(student.ws, payload);
+      }
+    }
+  }
+
   handleMessage(ws, msg) {
     const type = String(msg.type || "");
 

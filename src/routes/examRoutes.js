@@ -34,6 +34,15 @@ const {
   executeCode,
   getPaperCodePdf
 } = require("../controller/examController");
+const {
+  getSeatingCatalog,
+  getSeatingPlansByExam,
+  previewSeatingPlan,
+  saveSeatingPlan,
+  generateSeatingPlan,
+  swapOrToggleSeat,
+  deleteSeatingPlan,
+} = require("../controller/seatingController");
 
 const upload = multer({ dest: "uploads/" });
 
@@ -75,6 +84,15 @@ router.put("/paper-code/manual-marks/:examCode/:email", updatePaperCodeManualMar
 router.post("/paper-code/evaluate/:examCode/:email", evaluatePaperCodeCandidate);
 router.post("/paper-code/evaluate-all/:examCode", evaluateAllPaperCodeCandidates);
 router.get("/paper-pdf/:examCode/:setName", getPaperCodePdf);
+
+// 🪑 Classroom Seating & Fisher-Yates Anti-Adjacent Allocation Routes
+router.get("/seating/catalog", getSeatingCatalog);
+router.get("/seating/:examCode", getSeatingPlansByExam);
+router.post("/seating/:examCode/preview", previewSeatingPlan);
+router.post("/seating/:examCode/save", saveSeatingPlan);
+router.post("/seating/:examCode/generate", generateSeatingPlan);
+router.patch("/seating/:examCode/swap", swapOrToggleSeat);
+router.delete("/seating/:examCode/:planId", deleteSeatingPlan);
 
 // 🔥 Student fetch questions
 router.get(
