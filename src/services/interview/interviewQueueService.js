@@ -26,8 +26,14 @@ function recomputeQueueSchedule(queue) {
   const stepMs = (durationMin + bufferMin) * 60 * 1000;
   const durationMs = durationMin * 60 * 1000;
   const prefix = String(queue.roomPrefix || "Panel").trim() || "Panel";
-  const baseStartMs = queue.startTime ? new Date(queue.startTime).getTime() : Date.now();
-  const safeBaseMs = Number.isFinite(baseStartMs) ? baseStartMs : Date.now();
+  const nowMs = Date.now();
+  const rawStartMs = queue.startTime ? new Date(queue.startTime).getTime() : nowMs;
+  // Always schedule waiting/scheduled students at an UPCOMING time (>= now), never in the past.
+  // When the configured startTime has already passed, snap cleanly up to the next whole minute.
+  let safeBaseMs = Number.isFinite(rawStartMs) ? rawStartMs : nowMs;
+  if (safeBaseMs < nowMs) {
+    safeBaseMs = Math.ceil(nowMs / 60000) * 60000;
+  }
 
   // Track next free timestamp for each room (1..rooms)
   const roomNextFreeMs = new Array(rooms).fill(safeBaseMs);
