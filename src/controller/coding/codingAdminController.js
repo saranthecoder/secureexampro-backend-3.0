@@ -171,7 +171,50 @@ exports.deleteTestCase = async (req, res, next) => {
 
 exports.importFromLeetCode = async (req, res, next) => {
   try {
-    const imported = await leetcodeImportService.importFromUrl(req.body.url);
+    const CodingQuestion = require("../../models/CodingQuestion");
+    const AppError = require("../../utils/AppError");
+    const rawUrl = String(req.body?.url || "").trim();
+    const slug = leetcodeImportService.extractSlug(rawUrl);
+    const escSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    // 1. Block immediately before hitting LeetCode if slug or URL is already in active bank
+    const existingBySlug = await CodingQuestion.findOne({
+      isArchived: { $ne: true },
+      $or: [
+        { slug: slug.toLowerCase() },
+        { sourceUrl: { $regex: new RegExp(`/problems/${escSlug}(?:[/?#]|$)`, "i") } },
+      ],
+    })
+      .select("title slug sourceUrl")
+      .lean();
+
+    if (existingBySlug) {
+      throw new AppError(
+        `Duplicate question blocked: "${existingBySlug.title}" from LeetCode is already in the Coding Question Bank.`,
+        409
+      );
+    }
+
+    const imported = await leetcodeImportService.importFromUrl(rawUrl);
+
+    // 2. Also guard by normalized title in case an older copy was added manually without sourceUrl
+    if (imported?.title) {
+      const escTitle = String(imported.title).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existingByTitle = await CodingQuestion.findOne({
+        isArchived: { $ne: true },
+        title: { $regex: new RegExp(`^${escTitle}$`, "i") },
+      })
+        .select("title")
+        .lean();
+
+      if (existingByTitle) {
+        throw new AppError(
+          `Duplicate question blocked: "${existingByTitle.title}" already exists in the Coding Question Bank.`,
+          409
+        );
+      }
+    }
+
     res.status(200).json({ success: true, imported });
   } catch (err) {
     next(err);

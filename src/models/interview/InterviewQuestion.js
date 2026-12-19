@@ -25,7 +25,7 @@ const interviewQuestionSchema = new mongoose.Schema(
       index: true,
     },
     groupTag: { type: String, default: "Core", trim: true, index: true },
-    maxMarks: { type: Number, required: true, min: 1, max: 100, default: 10 },
+    maxMarks: { type: Number, required: true, min: 1, max: 1000, default: 10 },
     expectedAnswerDurationSeconds: { type: Number, required: true, min: 15, max: 600, default: 90 },
     followUpQuestion: {
       type: followUpConfigSchema,

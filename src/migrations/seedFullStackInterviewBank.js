@@ -853,6 +853,251 @@ const FULL_STACK_QUESTIONS = [
       ["Audience-Aware Communication", "Translating technical complexity into business value without heavy jargon", 3, true],
     ],
   }),
+  q({
+    title: "Tell Me About a Failure, Mistake, or Missed Target",
+    prompt:
+      "Describe a real mistake, failure, or missed commitment in a project or coursework. What went wrong, how did you take accountability, and what changed afterward?",
+    category: "HR Interview",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "What specific habit or safeguard did you adopt afterward so that the same mistake would not happen again?",
+    referenceAnswer:
+      "Give an honest example without blaming others—for instance, underestimating integration testing time or pushing an unverified schema change. Explain how you owned the mistake immediately, notified teammates/leads, fixed the immediate issue calmly, and built a concrete safeguard such as writing pre-commit checks, breaking estimates into smaller milestones, or adding automated regression tests.",
+    keywords: ["mistake", "failure", "accountability", "ownership", "learned", "fix", "safeguard", "improve"],
+    concepts: [
+      ["Honest Ownership Without Blame", "Accepts responsibility directly rather than shifting blame to teammates or external factors", 4, true],
+      ["Recovery & Root Cause Analysis", "Explains clearly why the miss happened and how it was remediated", 3, true],
+      ["Concrete Preventive Habit", "Shares a specific workflow change, checklist, or habit built from the lesson", 3, true],
+    ],
+  }),
+  q({
+    title: "Ownership & Taking Initiative Beyond Your Assigned Task",
+    prompt:
+      "Tell me about a time you noticed a gap or problem outside your assigned responsibility and stepped up proactively to fix or improve it.",
+    category: "HR Interview",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "How did you measure or verify that your initiative actually helped your team?",
+    referenceAnswer:
+      "Describe a concrete situation such as automating a repetitive setup step, writing shared API error-handling helpers, documenting confusing onboarding instructions, or fixing an edge-case validation bug before demo day. Highlight why you stepped up without being asked, how you collaborated with teammates before merging, and the measurable time or reliability improvement it delivered.",
+    keywords: ["initiative", "ownership", "proactive", "improved", "team", "automation", "impact", "beyond"],
+    concepts: [
+      ["Proactive Problem Spotting", "Identifies a genuine bottleneck or gap without waiting for instructions", 4, true],
+      ["Constructive Execution", "Implements cleanly while coordinating with teammates", 3, true],
+      ["Tangible Team Impact", "Articulates time saved, bugs prevented, or developer experience improved", 3, true],
+    ],
+  }),
+  q({
+    title: "Handling Unclear or Changing Requirements Mid-Project",
+    prompt:
+      "Imagine your project lead or client changes key requirements halfway through development while the deadline stays fixed. How do you respond?",
+    category: "HR Interview",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "How do you avoid wasting days building the wrong thing when requirements are vague at the start?",
+    referenceAnswer:
+      "Stay calm and solution-focused: clarify exact acceptance criteria in writing, assess the engineering impact on current work and deadline, propose scope trade-offs (splitting must-have features vs Phase-2 enhancements), break reusable components apart to minimize rework, and align early via quick wireframes or API contracts before coding.",
+    keywords: ["requirements", "change", "clarify", "scope", "tradeoffs", "rework", "agile", "communicate"],
+    concepts: [
+      ["Structured Clarification & Alignment", "Asks focused questions and confirms expectations before coding", 4, true],
+      ["Scope & Impact Negotiation", "Communicates schedule/quality trade-offs transparently and proposes MVP options", 3, true],
+      ["Modular Execution to Reduce Rework", "Adapts cleanly using modular interfaces and incremental milestones", 3, false],
+    ],
+  }),
+  q({
+    title: "Learning a New Technology Stack Under a Short Deadline",
+    prompt:
+      "Tell me about a time you had to learn an unfamiliar language, framework, or tool quickly to deliver a task. What was your learning strategy?",
+    category: "HR Interview",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 75,
+    followUp: "How did you gain confidence that your solution followed best practices and had no hidden pitfalls?",
+    referenceAnswer:
+      "Focus on pragmatic fast learning: start with official quickstart docs and core mental models rather than long passive tutorials, build a tiny working spike/prototype within hours, verify edge cases against documentation or senior code reviews, and apply clean error handling and tests before integrating into the main project.",
+    keywords: ["learn fast", "documentation", "prototype", "unfamiliar", "strategy", "practice", "review", "deadline"],
+    concepts: [
+      ["Actionable Fast-Learning Plan", "Combines official docs, core concepts, and a quick hands-on spike", 4, true],
+      ["Focused Scope Execution", "Learns what is needed to deliver reliably instead of getting lost in trivia", 3, true],
+      ["Quality & Pitfall Verification", "Validates edge cases via testing, docs, or mentor/peer feedback", 3, false],
+    ],
+  }),
+  q({
+    title: "Dealing With an Uncooperative or Struggling Teammate",
+    prompt:
+      "In a group project, if a teammate is falling behind or missing check-ins right before submission, how do you handle the situation?",
+    category: "HR Interview",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "At what point would you escalate to a mentor or lead, and how would you frame it?",
+    referenceAnswer:
+      "Start with empathy via a private one-on-one check-in rather than public blame—uncover whether they are blocked technically, overloaded, or confused about expectations. Pair briefly or break their module into concrete subtasks with clear checkpoints. If critical blockers remain close to deadline, escalate factually to the mentor with risk impact and mitigation options so team delivery stays protected.",
+    keywords: ["teammate", "empathy", "one-on-one", "unblock", "pair", "checkpoints", "escalate", "delivery"],
+    concepts: [
+      ["Private, Empathetic First Check-In", "Seeks root blocker respectfully instead of blaming publicly", 4, true],
+      ["Supportive Task Breakdown & Unblocking", "Offers pairing, clear subtasks, and intermediate checkpoints", 3, true],
+      ["Timely Factual Escalation", "Raises deadline risks objectively to mentor/lead only after direct support", 3, true],
+    ],
+  }),
+  q({
+    title: "Why This Company, Role Motivation & Long-Term Commitment",
+    prompt:
+      "What motivates you to join an entry-level software engineering role like ours, what do you look for in a team culture, and how do you decide to grow long-term with a company?",
+    category: "HR Interview",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 75,
+    referenceAnswer:
+      "Show genuine curiosity about engineering craftsmanship, real production impact, mentorship, and structured problem solving. Highlight alignment between personal values (ownership, continuous learning, collaborative code reviews) and long-term growth opportunities inside the organization—earning deeper technical scope rather than hopping roles prematurely.",
+    keywords: ["motivation", "culture", "growth", "long-term", "mentorship", "impact", "commitment", "engineering"],
+    concepts: [
+      ["Authentic Role & Engineering Motivation", "Connects passion for building reliable software with real-world problem solving", 4, true],
+      ["Alignment With Collaborative Culture", "Values mentorship, feedback, accountability, and continuous learning", 3, true],
+      ["Grounded Long-Term Commitment", "Sees clear growth path by earning responsibility and mastering engineering depth", 3, false],
+    ],
+  }),
+  q({
+    title: "Relocation Flexibility, Shifts, On-Site Readiness & Training Commitment",
+    prompt:
+      "How do you approach relocating to a new city, working in structured on-site teams, adapting across project shifts, and completing intensive onboarding training?",
+    category: "HR Interview",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 60,
+    referenceAnswer:
+      "Demonstrate practical readiness and positive attitude: willingness to relocate where the engineering team operates, enthusiasm for collaborative in-person onboarding/training programs, adaptability when occasional release support or project schedules require flexibility, and realistic planning around personal organization.",
+    keywords: ["relocation", "on-site", "onboarding", "training", "flexible", "adaptable", "team", "commitment"],
+    concepts: [
+      ["Clear Willingness & Practical Readiness", "Positive openness to relocation, on-site collaboration, and onboarding rigor", 4, true],
+      ["Adaptability to Project Needs", "Professional mindset toward occasional release windows or shift rotations", 3, true],
+      ["Sincere & Structured Communication", "Answers directly and confidently without hesitation or ambiguity", 3, false],
+    ],
+  }),
+  q({
+    title: "Ethical Dilemma, Code Integrity & Doing the Right Thing Under Pressure",
+    prompt:
+      "Suppose a deadline is tight and someone suggests bypassing security checks, copying unverified code without understanding it, or hiding a known defect during a demo. How would you respond?",
+    category: "HR Interview",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    referenceAnswer:
+      "Take a clear ethical stance: never ship known security flaws, falsify test outcomes, or demo deceptive behavior. Explain calmly why shortcuts create bigger production or trust damage, propose safe honest alternatives (flagging known limitations transparently, scoping the demo to verified flows, or fixing critical checks before release), and stand firm on engineering integrity.",
+    keywords: ["ethics", "integrity", "security", "honesty", "transparent", "shortcut", "trust", "quality"],
+    concepts: [
+      ["Uncompromising Integrity", "Refuses to falsify results, bypass security, or mislead stakeholders", 4, true],
+      ["Constructive Transparent Alternative", "Proposes honest scoping or safe mitigation under deadline pressure", 3, true],
+      ["Awareness of Trust & Risk", "Explains long-term harm to users, team credibility, and system safety", 3, false],
+    ],
+  }),
+  q({
+    title: "Managing Stress, Rejections & Staying Consistent",
+    prompt:
+      "Preparing for technical placements and tough sprints can be stressful when rejections or bugs pile up. How do you stay composed, learn from setbacks, and maintain consistency?",
+    category: "HR Interview",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 75,
+    referenceAnswer:
+      "Explain healthy coping and structured reflection: treat rejections or bugs as diagnostic data rather than personal failure, break preparation into daily manageable blocks, journal weak topics to revisit systematically, rest well to keep problem-solving sharp, and lean on peer study or mock practice for steady momentum.",
+    keywords: ["stress", "rejection", "resilience", "consistency", "reflection", "routine", "composed", "feedback"],
+    concepts: [
+      ["Emotional Resilience & Composure", "Handles pressure and rejection constructively without burning out", 4, true],
+      ["Diagnostic Improvement Loop", "Turns interview setbacks or tough bugs into focused practice items", 3, true],
+      ["Sustainable Daily Routine", "Balances focused deep work with rest and steady habits", 3, false],
+    ],
+  }),
+  q({
+    title: "Proudest Technical Achievement & End-to-End Ownership",
+    prompt:
+      "Walk me through the project or accomplishment you are most proud of building from scratch. Why does it stand out to you, and what key design decision did you make?",
+    category: "HR Interview",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "If 10x more users started using that project tomorrow, what part would you scale or harden first?",
+    referenceAnswer:
+      "Choose a meaningful project showing end-to-end ownership: state the real user problem solved, explain the architecture and your personal implementation decisions (database modeling, auth/security, performance optimization), describe testing/deployment, and highlight why the outcome matters and what you would scale next.",
+    keywords: ["proud", "architecture", "ownership", "design decision", "end-to-end", "user", "impact", "scale"],
+    concepts: [
+      ["End-to-End Ownership Story", "Clearly frames problem, personal engineering role, and deployed outcome", 4, true],
+      ["Thoughtful Design Rationale", "Explains why a specific tech, schema, or tradeoff decision was chosen", 3, true],
+      ["Growth & Scalability Awareness", "Identifies realistic next bottlenecks or improvements", 3, false],
+    ],
+  }),
+  q({
+    title: "Explaining a Technical Architecture Tradeoff to a Non-Technical Client",
+    prompt:
+      "How would you explain to a non-technical business client why a feature needs two extra days for database indexing, validation, and testing instead of shipping immediately?",
+    category: "Communication Skills",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 90,
+    followUp: "If the client still pushes back and insists on launching earlier, how would you respond?",
+    referenceAnswer:
+      "Translate technical risk into concrete business impact without jargon: use clear analogies (like checking brakes before opening a highway), quantify user impact (preventing slow checkout pages or lost customer records during peak traffic), give transparent milestone dates, and offer a phased option if partial verified functionality can safely go live sooner.",
+    keywords: ["client", "non-technical", "analogy", "business impact", "risk", "reliability", "tradeoff", "timeline"],
+    concepts: [
+      ["Jargon-Free Clarity & Analogies", "Avoids low-level buzzwords and explains plainly for business audiences", 4, true],
+      ["Connects Engineering to Business Risk", "Frames testing/indexing in terms of user trust, uptime, and data safety", 3, true],
+      ["Constructive Phased Options", "Offers transparent timelines and safe phased alternatives rather than just saying no", 3, true],
+    ],
+  }),
+  q({
+    title: "Active Listening & Clarifying Ambiguous Instructions",
+    prompt:
+      "Imagine your manager gives a quick verbal briefing with several assumptions and missing edge cases. How do you confirm full understanding before starting implementation?",
+    category: "Communication Skills",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 75,
+    referenceAnswer:
+      "Practice structured active listening: take brief notes during the briefing, paraphrase key goals and edge cases back in your own words to verify alignment, ask targeted high-leverage questions about edge cases and priorities, and follow up with a concise written summary of agreed scope and timeline.",
+    keywords: ["active listening", "paraphrase", "clarify", "notes", "summary", "edge cases", "alignment", "questions"],
+    concepts: [
+      ["Paraphrasing & Verification", "Repeats back goals and assumptions in own words to eliminate misunderstandings", 4, true],
+      ["Targeted Clarifying Questions", "Asks focused questions about edge cases, data rules, and acceptance criteria", 3, true],
+      ["Concise Written Recap", "Sends brief written bullet points confirming scope before heavy execution", 3, false],
+    ],
+  }),
+  q({
+    title: "Delivering Constructive Peer Feedback Respectfully",
+    prompt:
+      "Suppose you notice repeated naming issues, missing error handling, or inefficient loops in a teammate's pull request. How do you deliver feedback so it feels helpful rather than critical?",
+    category: "Communication Skills",
+    difficulty: "Medium",
+    groupTag: "HR",
+    duration: 75,
+    referenceAnswer:
+      "Focus feedback strictly on the code and shared quality rather than the person: start by acknowledging what works well, frame suggestions objectively with 'why' and concrete examples or alternatives, avoid harsh/sarcastic tone, distinguish blocking bugs from optional style preferences, and pair briefly when discussion runs long.",
+    keywords: ["feedback", "code review", "respectful", "objective", "suggest", "why", "collaborate", "constructively"],
+    concepts: [
+      ["Focus on Code, Not Person", "Uses respectful, neutral language centered on maintainability and correctness", 4, true],
+      ["Actionable Examples & Rationale", "Explains why the change helps and gives a clear suggested fix", 3, true],
+      ["Balanced Tone & Prioritization", "Separates critical fixes from minor nitpicks and acknowledges strengths", 3, false],
+    ],
+  }),
+  q({
+    title: "Handling Unexpected Client or Manager Criticism Calmly",
+    prompt:
+      "During a live project review, a senior reviewer strongly criticizes your UI layout or API response structure in front of the group. How do you react in that moment and afterward?",
+    category: "Communication Skills",
+    difficulty: "Easy",
+    groupTag: "HR",
+    duration: 75,
+    referenceAnswer:
+      "Stay composed and non-defensive in front of the group: listen without interrupting, thank them for surfacing the concern, ask one clarifying question to capture the exact expectation, briefly share context only if relevant without arguing, document action items, and follow up promptly with an improved iteration.",
+    keywords: ["criticism", "calm", "non-defensive", "listen", "clarify", "action items", "follow up", "professional"],
+    concepts: [
+      ["Composure & Non-Defensive Listening", "Stays calm, respectful, and avoids arguing emotionally during review", 4, true],
+      ["Clarifying Exact Expectations", "Turns broad criticism into specific, actionable requirements", 3, true],
+      ["Prompt Follow-Up Execution", "Incorporates agreed changes quickly and closes the feedback loop", 3, false],
+    ],
+  }),
 ];
 
 async function seedFullStackInterviewBank({ keepConnectionOpen = false } = {}) {
@@ -886,12 +1131,14 @@ async function seedFullStackInterviewBank({ keepConnectionOpen = false } = {}) {
           category: item.category,
           difficulty: item.difficulty,
           groupTag: item.groupTag,
-          maxMarks: item.maxMarks,
           expectedAnswerDurationSeconds: item.expectedAnswerDurationSeconds,
           followUpQuestion: item.followUpQuestion,
           isArchived: false,
           createdBy: creatorEmail,
           createdById: creatorId,
+        },
+        $setOnInsert: {
+          maxMarks: item.maxMarks,
         },
       },
       { upsert: true, new: true, runValidators: true }

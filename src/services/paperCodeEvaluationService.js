@@ -2,6 +2,94 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const judge0Client = require("./coding/judge0Client");
+
+function findCompilerBinary(binName) {
+  const candidates = [];
+  if (binName === "javac" && process.env.JAVAC_PATH) {
+    candidates.push(process.env.JAVAC_PATH.trim());
+  }
+  if (binName === "javac" && process.env.JAVA_HOME) {
+    candidates.push(path.join(process.env.JAVA_HOME.trim(), "bin", "javac"));
+  }
+  const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    candidates.push(path.join(dir, binName));
+  }
+  const commonDirs = [
+    "/usr/bin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/opt/homebrew/opt/openjdk/bin",
+    "/opt/homebrew/opt/openjdk@17/bin",
+    "/opt/homebrew/opt/openjdk@21/bin",
+    "/usr/lib/jvm/default-java/bin",
+    "/usr/lib/jvm/java-21-openjdk-amd64/bin",
+    "/usr/lib/jvm/java-17-openjdk-amd64/bin",
+    "/usr/lib/jvm/java-17-openjdk/bin",
+    "/usr/lib/jvm/java-11-openjdk-amd64/bin",
+  ];
+  for (const dir of commonDirs) {
+    candidates.push(path.join(dir, binName));
+  }
+  if (binName === "javac") {
+    try {
+      if (fs.existsSync("/usr/lib/jvm")) {
+        for (const entry of fs.readdirSync("/usr/lib/jvm")) {
+          candidates.push(path.join("/usr/lib/jvm", entry, "bin", "javac"));
+        }
+      }
+    } catch {}
+  }
+  for (const cand of new Set(candidates.filter(Boolean))) {
+    try {
+      if (fs.existsSync(cand)) return cand;
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * Last-resort static syntax validator used only when BOTH local compiler binaries
+ * AND Judge0 CE remote compilation are unreachable.
+ */
+function staticSyntaxFallback(language, code) {
+  const lang = String(language || "java").toLowerCase();
+  const stripped = stripCommentsAndStrings(code, lang);
+  const errors = [];
+
+  // 1. Check balanced brackets/braces/parentheses
+  const stack = [];
+  const pairs = { ")": "(", "}": "{", "]": "[" };
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (ch === "(" || ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (pairs[ch]) {
+      if (stack.length === 0 || stack[stack.length - 1] !== pairs[ch]) {
+        errors.push(`Unmatched '${ch}' delimiter.`);
+        break;
+      }
+      stack.pop();
+    }
+  }
+  if (stack.length > 0 && errors.length === 0) {
+    errors.push(`Unclosed '${stack[stack.length - 1]}' delimiter.`);
+  }
+
+  // 2. Basic language structure checks
+  if (lang === "java" && !/\bclass\s+[A-Za-z_][A-Za-z0-9_]*/.test(stripped)) {
+    errors.push("Missing Java class declaration.");
+  }
+
+  return {
+    syntaxValid: errors.length === 0,
+    compiler: "static_syntax_fallback",
+    compileError: errors.join("\n"),
+    syntaxErrors: errors,
+    executionTimeMs: 0,
+  };
+}
 
 function resolveAssignedSet(exam, assignedSetName, fallbackSourceSetName = "") {
   const sets = Array.isArray(exam?.questionSets) ? exam.questionSets : [];
@@ -237,9 +325,14 @@ function parseCompilerErrors(stderrText = "") {
 }
 
 /**
- * Stage 1: Real syntax & compilation check ONLY. NEVER executes user code.
+ * Stage 1: Real syntax & compilation check ONLY.
+ * Priority:
+ *   1. Local compiler binary (javac / python3 / node / gcc / g++) found via full path scan.
+ *   2. Judge0 CE remote compile check when local binary is missing (ENOENT on cloud containers).
+ *      Checks ONLY compilation error (verdict === "CE"); ignores runtime/output.
+ *   3. Built-in static syntax fallback if both local compiler & Judge0 are unreachable.
  */
-function checkSyntaxAndCompile({ language = "java", sourceCode = "" }) {
+async function checkSyntaxAndCompile({ language = "java", sourceCode = "" }) {
   const lang = String(language || "java").trim().toLowerCase();
   const code = String(sourceCode || "");
   const startMs = Date.now();
@@ -254,99 +347,120 @@ function checkSyntaxAndCompile({ language = "java", sourceCode = "" }) {
     };
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep-syntax-"));
-  try {
-    let filePath = "";
-    let cmd = "";
-    let args = [];
-    let compilerName = "";
+  let binName = "javac";
+  let fileName = "Solution.java";
+  let argsBuilder = (fp, dir) => ["-encoding", "UTF-8", "-d", dir, fp];
+  let compilerName = "javac";
 
-    if (lang === "java") {
-      // Determine public class name so javac doesn't fail solely on filename mismatch
-      const pubMatch = code.match(/\bpublic\s+class\s+([A-Za-z_][A-Za-z0-9_]*)/);
-      const anyClassMatch = code.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/);
-      const className = pubMatch ? pubMatch[1] : anyClassMatch ? anyClassMatch[1] : "Solution";
-      filePath = path.join(tmpDir, `${className}.java`);
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "javac";
-      args = ["-encoding", "UTF-8", "-d", tmpDir, filePath];
-      compilerName = "javac";
-    } else if (lang === "python" || lang === "py") {
-      filePath = path.join(tmpDir, "solution.py");
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "python3";
-      args = ["-m", "py_compile", filePath];
-      compilerName = "python3 -m py_compile";
-    } else if (lang === "javascript" || lang === "js" || lang === "node") {
-      filePath = path.join(tmpDir, "solution.js");
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "node";
-      args = ["--check", filePath];
-      compilerName = "node --check";
-    } else if (lang === "c") {
-      filePath = path.join(tmpDir, "solution.c");
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "gcc";
-      args = ["-fsyntax-only", "-Wall", filePath];
-      compilerName = "gcc -fsyntax-only";
-    } else if (lang === "cpp" || lang === "c++") {
-      filePath = path.join(tmpDir, "solution.cpp");
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "g++";
-      args = ["-fsyntax-only", "-Wall", filePath];
-      compilerName = "g++ -fsyntax-only";
-    } else {
-      // Fallback to java syntax check for unknown label
-      filePath = path.join(tmpDir, "Solution.java");
-      fs.writeFileSync(filePath, code, "utf8");
-      cmd = "javac";
-      args = ["-encoding", "UTF-8", "-d", tmpDir, filePath];
-      compilerName = "javac";
-    }
+  if (lang === "java") {
+    const pubMatch = code.match(/\bpublic\s+class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    const anyClassMatch = code.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    const className = pubMatch ? pubMatch[1] : anyClassMatch ? anyClassMatch[1] : "Solution";
+    binName = "javac";
+    fileName = `${className}.java`;
+    argsBuilder = (fp, dir) => ["-encoding", "UTF-8", "-d", dir, fp];
+    compilerName = "javac";
+  } else if (lang === "python" || lang === "py") {
+    binName = "python3";
+    fileName = "solution.py";
+    argsBuilder = (fp) => ["-m", "py_compile", fp];
+    compilerName = "python3 -m py_compile";
+  } else if (lang === "javascript" || lang === "js" || lang === "node") {
+    binName = "node";
+    fileName = "solution.js";
+    argsBuilder = (fp) => ["--check", fp];
+    compilerName = "node --check";
+  } else if (lang === "c") {
+    binName = "gcc";
+    fileName = "solution.c";
+    argsBuilder = (fp) => ["-fsyntax-only", "-Wall", fp];
+    compilerName = "gcc -fsyntax-only";
+  } else if (lang === "cpp" || lang === "c++") {
+    binName = "g++";
+    fileName = "solution.cpp";
+    argsBuilder = (fp) => ["-fsyntax-only", "-Wall", fp];
+    compilerName = "g++ -fsyntax-only";
+  }
 
-    const res = spawnSync(cmd, args, {
-      encoding: "utf8",
-      timeout: 8000,
-      maxBuffer: 256 * 1024,
-    });
-
-    const elapsedMs = Date.now() - startMs;
-    if (res.error) {
-      return {
-        syntaxValid: false,
-        compiler: compilerName,
-        compileError: `Compiler unavailable (${cmd}): ${res.error.message}`,
-        syntaxErrors: [`Compiler unavailable (${cmd}): ${res.error.message}`],
-        executionTimeMs: elapsedMs,
-      };
-    }
-
-    const stderr = String(res.stderr || res.stdout || "")
-      .replaceAll(tmpDir + path.sep, "")
-      .trim();
-
-    if (res.status !== 0) {
-      return {
-        syntaxValid: false,
-        compiler: compilerName,
-        compileError: stderr || "Syntax / Compilation Error",
-        syntaxErrors: parseCompilerErrors(stderr || "Syntax / Compilation Error"),
-        executionTimeMs: elapsedMs,
-      };
-    }
-
-    return {
-      syntaxValid: true,
-      compiler: compilerName,
-      compileError: "",
-      syntaxErrors: [],
-      executionTimeMs: elapsedMs,
-    };
-  } finally {
+  const localBinPath = findCompilerBinary(binName);
+  if (localBinPath) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sep-syntax-"));
     try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      const filePath = path.join(tmpDir, fileName);
+      fs.writeFileSync(filePath, code, "utf8");
+      const res = spawnSync(localBinPath, argsBuilder(filePath, tmpDir), {
+        encoding: "utf8",
+        timeout: 8000,
+        maxBuffer: 256 * 1024,
+      });
+
+      const elapsedMs = Date.now() - startMs;
+      if (!res.error) {
+        const stderr = String(res.stderr || res.stdout || "")
+          .replaceAll(tmpDir + path.sep, "")
+          .trim();
+
+        if (res.status !== 0) {
+          return {
+            syntaxValid: false,
+            compiler: compilerName,
+            compileError: stderr || "Syntax / Compilation Error",
+            syntaxErrors: parseCompilerErrors(stderr || "Syntax / Compilation Error"),
+            executionTimeMs: elapsedMs,
+          };
+        }
+
+        return {
+          syntaxValid: true,
+          compiler: compilerName,
+          compileError: "",
+          syntaxErrors: [],
+          executionTimeMs: elapsedMs,
+        };
+      }
+      // If spawn failed unexpectedly (e.g. ENOENT/EACCES), fall through to Judge0 remote compile check
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  // Fallback 1: Judge0 CE remote compilation check (works on cloud containers without local JDK)
+  if (judge0Client.isFallbackAvailable()) {
+    try {
+      const remote = await judge0Client.execute({
+        language: lang === "py" ? "python" : lang === "js" ? "javascript" : lang,
+        sourceCode: code,
+        stdin: "",
+        timeLimitMs: 2500,
+      });
+      const elapsedMs = Date.now() - startMs;
+      if (remote && remote.verdict !== "IE") {
+        if (remote.verdict === "CE") {
+          const errText = String(remote.compileOutput || remote.stderr || "Compilation Error").trim();
+          return {
+            syntaxValid: false,
+            compiler: "judge0_compile_check",
+            compileError: errText,
+            syntaxErrors: parseCompilerErrors(errText),
+            executionTimeMs: elapsedMs,
+          };
+        }
+        // Any non-CE verdict (OK/RE/TLE) means syntax & compilation PASSED cleanly
+        return {
+          syntaxValid: true,
+          compiler: "judge0_compile_check",
+          compileError: "",
+          syntaxErrors: [],
+          executionTimeMs: elapsedMs,
+        };
+      }
     } catch {}
   }
+
+  // Fallback 2: Built-in static syntax validator (never marks valid code 0 due to missing javac!)
+  return staticSyntaxFallback(lang, code);
 }
 
 /**
@@ -695,8 +809,8 @@ async function evaluateSinglePaperCodeCandidate({
       continue;
     }
 
-    // Stage 1: Real Syntax & Compilation check ONLY (no execution / no test cases)
-    const syntaxResult = checkSyntaxAndCompile({ language, sourceCode: code });
+    // Stage 1: Real Syntax & Compilation check ONLY (local full-path -> Judge0 CE compile check -> static fallback)
+    const syntaxResult = await checkSyntaxAndCompile({ language, sourceCode: code });
 
     // STRICT RULE: If syntax or compilation error -> mark 0!
     if (!syntaxResult.syntaxValid) {

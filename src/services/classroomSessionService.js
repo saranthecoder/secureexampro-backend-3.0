@@ -4,6 +4,7 @@ const Exam = require("../models/Exam");
 const CodingExam = require("../models/CodingExam");
 const CodingQuestion = require("../models/CodingQuestion");
 const InterviewTemplate = require("../models/interview/InterviewTemplate");
+const { dedupeUniqueQuestions } = require("../utils/codingQuestionDedupe");
 const ExamSeatingPlan = require("../models/ExamSeatingPlan");
 const {
   fisherYatesShuffle,
@@ -77,11 +78,21 @@ async function resolveRoundExamMeta(examCode, explicitType = "") {
   if (explicitType !== "interview") {
     const codingExam = await CodingExam.findOne({ examCode: cleanCode }).lean();
     if (codingExam) {
-      const pool = await CodingQuestion.find({ examId: codingExam._id }).select("_id").sort({ createdAt: 1 }).lean();
+      const refIds = (codingExam.questionIds || []).map((id) => String(id));
+      const pool = await CodingQuestion.find({
+        $or: [
+          { examId: codingExam._id },
+          ...(refIds.length > 0 ? [{ _id: { $in: refIds } }] : []),
+        ],
+      })
+        .select("_id title problemStatement createdAt")
+        .sort({ createdAt: 1 })
+        .lean();
+      const uniquePool = dedupeUniqueQuestions(pool);
       const poolIds =
-        pool.length > 0
-          ? pool.map((q) => q._id.toString())
-          : (codingExam.questionIds || []).map((id) => id.toString());
+        uniquePool.length > 0
+          ? uniquePool.map((q) => q._id.toString())
+          : Array.from(new Set(refIds));
       return {
         examCode: codingExam.examCode,
         examId: codingExam._id.toString(),

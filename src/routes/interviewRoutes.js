@@ -10,6 +10,22 @@ const audioUpload = multer({
 const { requireAuth, requireRole } = require("../middleware/codingAuthMiddleware");
 const interviewAdminController = require("../controller/interview/interviewAdminController");
 const interviewCandidateController = require("../controller/interview/interviewCandidateController");
+const interviewQueueController = require("../controller/interview/interviewQueueController");
+
+// ======================== HR INTERVIEW QUEUE ROUTES ========================
+// Admin / Examiner Queue Management
+router.get("/admin/queues", requireAuth, requireRole("admin", "examiner"), interviewQueueController.listQueues);
+router.post("/admin/queues", requireAuth, requireRole("admin", "examiner"), interviewQueueController.createQueue);
+router.patch("/admin/queues/:code", requireAuth, requireRole("admin", "examiner"), interviewQueueController.updateQueueConfig);
+router.post("/admin/queues/:code/recalculate", requireAuth, requireRole("admin", "examiner"), interviewQueueController.recalculateQueue);
+router.post("/admin/queues/:code/entries/:email/status", requireAuth, requireRole("admin", "examiner"), interviewQueueController.updateEntryStatus);
+router.delete("/admin/queues/:code", requireAuth, requireRole("admin", "examiner"), interviewQueueController.deleteQueue);
+
+// Student Queue Entry & Live Slot Polling
+router.get("/queue/active", interviewQueueController.listActiveQueuesForStudent);
+router.post("/queue/:code/join", interviewQueueController.joinQueue);
+router.post("/queue/:code/leave", interviewQueueController.leaveQueue);
+router.get("/queue/:code/my-slot", interviewQueueController.getMySlot);
 
 // ======================== ADMIN & EXAMINER ROUTES ========================
 // Categories
@@ -49,7 +65,9 @@ router.patch("/admin/reports/:sessionId/release", requireAuth, requireRole("admi
 router.post("/admin/reports/:sessionId/send-email", requireAuth, requireRole("admin", "examiner"), interviewAdminController.sendCandidateReportEmail);
 router.post("/admin/templates/:templateId/release-results", requireAuth, requireRole("admin", "examiner"), interviewAdminController.toggleTemplateResultRelease);
 router.get("/admin/reports/:sessionId/pdf", requireAuth, requireRole("admin", "examiner"), interviewAdminController.downloadAdminReportPdf);
+router.post("/admin/reports/download-zip", requireAuth, requireRole("admin", "examiner"), interviewAdminController.downloadAllReportsZip);
 router.post("/admin/sessions/:sessionId/terminate", requireAuth, requireRole("admin", "examiner"), interviewAdminController.terminateActiveSession);
+router.post("/admin/sessions/:sessionId/reattempt", requireAuth, requireRole("admin", "examiner"), interviewAdminController.resetCandidateAttemptBySession);
 router.post("/admin/templates/:templateId/reset-test-attempt", requireAuth, requireRole("admin", "examiner"), interviewAdminController.resetTestAttempt);
 
 // ======================== CANDIDATE SAFE ROUTES ========================

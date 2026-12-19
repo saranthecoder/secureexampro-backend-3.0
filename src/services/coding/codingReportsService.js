@@ -1105,6 +1105,20 @@ class CodingReportsService {
       });
     }
 
+    // Keep row order deterministic across 5s polls so live rows never jump when heartbeats arrive
+    liveRows.sort((a, b) => {
+      const aNotStarted = a.status === "not_started" ? 1 : 0;
+      const bNotStarted = b.status === "not_started" ? 1 : 0;
+      if (aNotStarted !== bNotStarted) return aNotStarted - bNotStarted;
+      const nameCmp = (a.candidateName || a.candidateEmail || "").localeCompare(
+        b.candidateName || b.candidateEmail || ""
+      );
+      if (nameCmp !== 0) return nameCmp;
+      const regCmp = (a.registerId || "").localeCompare(b.registerId || "");
+      if (regCmp !== 0) return regCmp;
+      return (a.candidateEmail || "").localeCompare(b.candidateEmail || "");
+    });
+
     return {
       serverTime: new Date(nowMs).toISOString(),
       exam: {

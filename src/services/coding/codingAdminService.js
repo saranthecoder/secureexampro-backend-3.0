@@ -22,6 +22,7 @@ const {
   validateQuestionReadyForExam,
   validateJavaIOCompatibility,
 } = require("../../validators/codingValidators");
+const { normalizeQuestionTitle } = require("../../utils/codingQuestionDedupe");
 
 const escapeHtml = (value = "") =>
   String(value ?? "")
@@ -313,6 +314,39 @@ class CodingAdminService {
   }
 
   async createBankQuestion(dto, testCases = [], authUser) {
+    // Prevent duplicate LeetCode / manual questions from entering the active Question Bank
+    const CodingQuestion = require("../../models/CodingQuestion");
+    const orChecks = [];
+    if (dto.title && String(dto.title).trim()) {
+      const escTitle = String(dto.title).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      orChecks.push({ title: { $regex: new RegExp(`^${escTitle}$`, "i") } });
+    }
+    if (dto.slug && String(dto.slug).trim()) {
+      orChecks.push({ slug: String(dto.slug).trim().toLowerCase() });
+    }
+    if (dto.sourceUrl && String(dto.sourceUrl).trim()) {
+      const m = String(dto.sourceUrl).match(/leetcode\.com\/problems\/([a-z0-9-]+)/i);
+      if (m && m[1]) {
+        const escSlug = m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        orChecks.push({ sourceUrl: { $regex: new RegExp(`/problems/${escSlug}(?:[/?#]|$)`, "i") } });
+      }
+    }
+    if (orChecks.length > 0) {
+      const duplicate = await CodingQuestion.findOne({
+        isBankQuestion: true,
+        isArchived: { $ne: true },
+        $or: orChecks,
+      })
+        .select("title")
+        .lean();
+      if (duplicate) {
+        throw new AppError(
+          `Duplicate question blocked: "${duplicate.title}" already exists in the Coding Question Bank.`,
+          409
+        );
+      }
+    }
+
     if (testCases.length > 0) {
       const ioIssues = validateJavaIOCompatibility(testCases, dto);
       if (ioIssues.length > 0) {
@@ -396,28 +430,53 @@ class CodingAdminService {
 
   async attachBankQuestionsToExam(examId, questionIds, authUser) {
     const exam = await this.assertExamAccess(examId, authUser);
+    const existingQuestions = await codingQuestionRepo.findByExamId(exam._id);
+    const existingIdSet = new Set(existingQuestions.map((q) => String(q._id)));
+    const existingTitleSet = new Set(
+      existingQuestions.map((q) => normalizeQuestionTitle(q.title)).filter(Boolean)
+    );
+
     const allIssues = [];
+    const questionsToAttach = [];
+    const skippedDuplicates = [];
 
     for (const qId of questionIds) {
       const question = await this.assertQuestionAccess(qId, authUser);
+      const qIdStr = String(question._id);
+      const titleKey = normalizeQuestionTitle(question.title);
+
+      if (existingIdSet.has(qIdStr) || (titleKey && existingTitleSet.has(titleKey))) {
+        skippedDuplicates.push(question.title || qIdStr);
+        continue;
+      }
+
       const testCases = await codingQuestionRepo.findTestCasesByQuestion(qId, { includeHidden: true });
       const check = validateQuestionReadyForExam(question, testCases);
       if (!check.valid) {
         allIssues.push(`${question.title || qId}: ${check.issues.join(" ")}`);
+        continue;
       }
+
+      existingIdSet.add(qIdStr);
+      if (titleKey) existingTitleSet.add(titleKey);
+      questionsToAttach.push(question._id);
     }
 
     if (allIssues.length > 0) {
       throw new AppError("Question validation failed before exam assignment.", 400, allIssues);
     }
 
-    for (const qId of questionIds) {
+    for (const qId of questionsToAttach) {
       await codingExamRepo.addQuestionRef(exam._id, qId);
     }
 
     const totalMarks = await codingQuestionRepo.sumMarksByExam(exam._id);
     const updatedExam = await codingExamRepo.updateById(exam._id, { totalMarks });
-    return { exam: updatedExam, attachedCount: questionIds.length };
+    return {
+      exam: updatedExam,
+      attachedCount: questionsToAttach.length,
+      skippedDuplicates,
+    };
   }
 
   async addQuestion(examId, dto, authUser) {

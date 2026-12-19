@@ -6,7 +6,7 @@ const questionSequenceItemSchema = new mongoose.Schema(
     order: { type: Number, required: true, min: 1 },
     groupName: { type: String, default: "Core", trim: true },
     enableFollowUp: { type: Boolean, default: false },
-    marksOverride: { type: Number, default: null, min: 1, max: 100 },
+    marksOverride: { type: Number, default: null, min: 1, max: 1000 },
   },
   { _id: false }
 );

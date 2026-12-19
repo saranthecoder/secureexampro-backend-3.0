@@ -418,6 +418,24 @@ class InterviewAdminService {
       deletedCount,
     };
   }
+
+  async resetCandidateAttemptBySession(sessionId, authUser) {
+    const session = await sessionRepo.findById(sessionId);
+    if (!session) {
+      throw new AppError("Interview session not found.", 404);
+    }
+    await this.assertTemplateAccess(session.templateId, authUser);
+    const candidateEmail = String(session.candidateEmail || "").trim().toLowerCase();
+    const candidateName = session.candidateName || candidateEmail;
+    const deletedCount = await sessionRepo.deleteSessionsForCandidate(session.templateId, candidateEmail);
+    return {
+      sessionId,
+      templateId: String(session.templateId),
+      candidateEmail,
+      candidateName,
+      deletedCount,
+    };
+  }
 }
 
 function sessionIdMutableCheck(id) {

@@ -24,9 +24,17 @@ class CodingQuestionRepository {
       .sort({ order: 1, createdAt: 1 })
       .lean();
 
-    if (refIds.length === 0) return docs;
+    const seenIds = new Set();
+    const uniqueDocs = docs.filter((d) => {
+      const key = d?._id ? String(d._id) : "";
+      if (!key || seenIds.has(key)) return false;
+      seenIds.add(key);
+      return true;
+    });
+
+    if (refIds.length === 0) return uniqueDocs;
     const refOrder = new Map(refIds.map((id, idx) => [id, idx]));
-    return docs.sort((a, b) => {
+    return uniqueDocs.sort((a, b) => {
       const ia = refOrder.has(a._id.toString()) ? refOrder.get(a._id.toString()) : Number.MAX_SAFE_INTEGER;
       const ib = refOrder.has(b._id.toString()) ? refOrder.get(b._id.toString()) : Number.MAX_SAFE_INTEGER;
       if (ia !== ib) return ia - ib;

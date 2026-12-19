@@ -371,6 +371,67 @@ exports.downloadAdminReportPdf = async (req, res, next) => {
   }
 };
 
+exports.downloadAllReportsZip = async (req, res, next) => {
+  try {
+    const { buildZipBuffer } = require("../../utils/zipBuilder");
+    const rawIds = Array.isArray(req.body?.sessionIds) ? req.body.sessionIds : [];
+    let sessionIds = rawIds.map((id) => String(id || "").trim()).filter(Boolean);
+
+    if (sessionIds.length === 0) {
+      const overview = await interviewAnalyticsService.getAnalyticsOverview(
+        req.body?.filters || {},
+        req.authUser
+      );
+      sessionIds = (overview?.candidateReports || [])
+        .map((r) => String(r.sessionId || "").trim())
+        .filter(Boolean);
+    }
+
+    if (sessionIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "No completed interview reports found to package into a ZIP.",
+      });
+    }
+
+    // Cap single ZIP archive to prevent unbounded memory usage
+    const limitedIds = sessionIds.slice(0, 150);
+    const entries = [];
+    for (const sid of limitedIds) {
+      try {
+        assertObjectId(sid, "sessionId");
+        const { pdfBuffer, fileName } = await interviewAnalyticsService.buildPdfForSession(
+          sid,
+          req.authUser
+        );
+        if (pdfBuffer && pdfBuffer.length > 0) {
+          entries.push({ name: fileName || `interview_${sid}.pdf`, data: pdfBuffer });
+        }
+      } catch {
+        // Skip individual inaccessible/missing session PDFs cleanly
+      }
+    }
+
+    if (entries.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Unable to generate any PDF reports for the selected interviews.",
+      });
+    }
+
+    const zipBuffer = buildZipBuffer(entries);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const zipFileName = `interview_reports_${dateTag}.zip`;
+
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${zipFileName}"`);
+    res.setHeader("Content-Length", zipBuffer.length);
+    res.status(200).send(zipBuffer);
+  } catch (err) {
+    next(err);
+  }
+};
+
 exports.exportAnalytics = async (req, res, next) => {
   try {
     const format = String(req.query.format || "xlsx").toLowerCase();
@@ -407,6 +468,20 @@ exports.resetTestAttempt = async (req, res, next) => {
     assertObjectId(req.params.templateId, "templateId");
     const result = await interviewAdminService.resetTestAttempt(req.params.templateId, req.authUser);
     res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.resetCandidateAttemptBySession = async (req, res, next) => {
+  try {
+    assertObjectId(req.params.sessionId, "sessionId");
+    const result = await interviewAdminService.resetCandidateAttemptBySession(req.params.sessionId, req.authUser);
+    res.status(200).json({
+      success: true,
+      message: `Re-attempt granted for ${result.candidateName || result.candidateEmail}.`,
+      ...result,
+    });
   } catch (err) {
     next(err);
   }

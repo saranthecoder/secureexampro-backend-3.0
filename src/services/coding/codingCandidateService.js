@@ -7,6 +7,11 @@ const judgeService = require("./judgeService");
 const violationService = require("./violationService");
 const { findStudentSeat } = require("../seatingAllocationService");
 const {
+  dedupeUniqueQuestions,
+  selectUniqueRandomQuestions,
+  repairDuplicateAssignedQuestions,
+} = require("../../utils/codingQuestionDedupe");
+const {
   computeSubmissionScore,
   aggregateAttemptScore,
   getVerdictLabel,
@@ -122,30 +127,56 @@ class CodingCandidateService {
   }
 
   selectRandomQuestions(pool = [], count = 0) {
-    const items = [...pool];
-    const limit = Number(count || 0);
-    if (!Number.isFinite(limit) || limit <= 0 || limit >= items.length) {
-      return items;
-    }
-    for (let i = items.length - 1; i > 0; i--) {
-      const j = crypto.randomInt(i + 1);
-      const tmp = items[i];
-      items[i] = items[j];
-      items[j] = tmp;
-    }
-    return items.slice(0, limit);
+    return selectUniqueRandomQuestions(pool, count);
   }
 
   scopeQuestionsToAttempt(pool = [], attempt = null) {
     const assigned = Array.isArray(attempt?.assignedQuestionIds) ? attempt.assignedQuestionIds : [];
-    if (assigned.length === 0) return pool;
+    if (assigned.length === 0) return dedupeUniqueQuestions(pool);
     const byId = new Map(pool.map((q) => [q._id.toString(), q]));
     const ordered = [];
     for (const qId of assigned) {
       const q = byId.get(qId.toString());
       if (q) ordered.push(q);
     }
-    return ordered.length > 0 ? ordered : pool;
+    const deduped = dedupeUniqueQuestions(ordered);
+    return deduped.length > 0 ? deduped : dedupeUniqueQuestions(pool);
+  }
+
+  async ensureUniqueAssignedQuestionsForAttempt(attempt, exam, poolQuestions = []) {
+    if (!attempt || !Array.isArray(attempt.assignedQuestionIds) || attempt.assignedQuestionIds.length === 0) {
+      return attempt;
+    }
+    if (!Array.isArray(poolQuestions) || poolQuestions.length === 0) {
+      return attempt;
+    }
+
+    const poolMap = new Map(poolQuestions.map((q) => [q._id.toString(), q]));
+    const resolved = attempt.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean);
+    const uniqueResolved = dedupeUniqueQuestions(resolved);
+    if (uniqueResolved.length === resolved.length && resolved.length === attempt.assignedQuestionIds.length) {
+      return attempt;
+    }
+
+    // Preserve any question that already has a run or submit submission
+    const subs = await codingAttemptRepo.findSubmissionsByAttempt(attempt._id).catch(() => []);
+    const protectedIds = new Set(subs.map((s) => String(s.questionId)));
+
+    const repaired = repairDuplicateAssignedQuestions(
+      poolQuestions,
+      attempt.assignedQuestionIds,
+      Number(exam?.questionsPerCandidate || attempt.assignedQuestionIds.length || 0),
+      protectedIds
+    );
+    if (!repaired.changed && repaired.questionIds.length === attempt.assignedQuestionIds.length) {
+      return attempt;
+    }
+
+    const nextMaxScore = repaired.questions.reduce((sum, q) => sum + Number(q.maxMarks || 0), 0);
+    return codingAttemptRepo.updateAttemptById(attempt._id, {
+      assignedQuestionIds: repaired.questionIds,
+      ...(nextMaxScore > 0 ? { maxScore: nextMaxScore } : {}),
+    });
   }
 
   assertAttemptOwnership(attempt, authUser) {
@@ -484,6 +515,8 @@ class CodingCandidateService {
         throw new AppError("Your attempt duration has expired.", 403);
       }
       existing = await this.validateOrClaimSession(existing, sessionId, { forceTakeover });
+      const poolForRepair = await codingQuestionRepo.findByExamId(exam._id);
+      existing = await this.ensureUniqueAssignedQuestionsForAttempt(existing, exam, poolForRepair);
       const remainingSeconds = Math.max(0, Math.floor((new Date(existing.expiresAt).getTime() - now.getTime()) / 1000));
       return {
         attempt: existing,
@@ -502,16 +535,29 @@ class CodingCandidateService {
 
     const questionPool = await codingQuestionRepo.findByExamId(exam._id);
     const seat = await findStudentSeat(exam.examCode, authUser.email, authUser.registerId);
+    const targetPerCandidate = Number(exam.questionsPerCandidate || 0);
     let chosenQuestions;
     if (seat?.assignedQuestionIds?.length > 0) {
       const poolMap = new Map(questionPool.map((q) => [q._id.toString(), q]));
-      const fromSeat = seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean);
-      chosenQuestions =
-        fromSeat.length > 0
-          ? fromSeat
-          : this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
+      const fromSeat = dedupeUniqueQuestions(
+        seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean)
+      );
+      if (fromSeat.length > 0) {
+        if (targetPerCandidate > 0 && fromSeat.length < targetPerCandidate) {
+          const repairedSeat = repairDuplicateAssignedQuestions(
+            questionPool,
+            fromSeat.map((q) => q._id),
+            targetPerCandidate
+          );
+          chosenQuestions = repairedSeat.questions;
+        } else {
+          chosenQuestions = fromSeat;
+        }
+      } else {
+        chosenQuestions = this.selectRandomQuestions(questionPool, targetPerCandidate);
+      }
     } else {
-      chosenQuestions = this.selectRandomQuestions(questionPool, exam.questionsPerCandidate);
+      chosenQuestions = this.selectRandomQuestions(questionPool, targetPerCandidate);
     }
     const assignedQuestionIds = chosenQuestions.map((q) => q._id);
     const computedMaxScore =
@@ -603,7 +649,9 @@ class CodingCandidateService {
       let drawn = [];
       if (seat?.assignedQuestionIds?.length > 0) {
         const poolMap = new Map(poolQuestions.map((q) => [q._id.toString(), q]));
-        drawn = seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean);
+        drawn = dedupeUniqueQuestions(
+          seat.assignedQuestionIds.map((id) => poolMap.get(String(id))).filter(Boolean)
+        );
       }
       if (drawn.length === 0 && Number(exam.questionsPerCandidate || 0) > 0) {
         drawn = this.selectRandomQuestions(poolQuestions, exam.questionsPerCandidate);
@@ -616,6 +664,8 @@ class CodingCandidateService {
           maxScore: drawnMax,
         });
       }
+    } else if (attempt.assignedQuestionIds?.length > 0 && poolQuestions.length > 0) {
+      attempt = await this.ensureUniqueAssignedQuestionsForAttempt(attempt, exam, poolQuestions);
     }
 
     const questions = this.scopeQuestionsToAttempt(poolQuestions, attempt);

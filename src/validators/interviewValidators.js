@@ -104,8 +104,8 @@ function validateQuestionWithRubricDTO(body = {}, { isUpdate = false } = {}) {
   let maxMarks;
   if (!isUpdate || body.maxMarks !== undefined) {
     maxMarks = Number(body.maxMarks ?? 10);
-    if (!Number.isFinite(maxMarks) || maxMarks < 1 || maxMarks > 100) {
-      errors.push("maxMarks must be between 1 and 100.");
+    if (!Number.isFinite(maxMarks) || maxMarks < 1 || maxMarks > 1000) {
+      errors.push("maxMarks must be between 1 and 1000.");
     }
   }
 
@@ -220,8 +220,8 @@ function validateSequenceList(sequence) {
       item.marksOverride !== undefined && item.marksOverride !== null && item.marksOverride !== ""
         ? Number(item.marksOverride)
         : null;
-    if (marksOverride !== null && (!Number.isFinite(marksOverride) || marksOverride < 1 || marksOverride > 100)) {
-      throw new AppError("marksOverride must be between 1 and 100.", 400);
+    if (marksOverride !== null && (!Number.isFinite(marksOverride) || marksOverride < 1 || marksOverride > 1000)) {
+      throw new AppError("marksOverride must be between 1 and 1000.", 400);
     }
     normalized.push({
       questionId: new mongoose.Types.ObjectId(qId),
